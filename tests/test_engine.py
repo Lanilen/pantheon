@@ -19,6 +19,7 @@ from pantheon import (
     StepTelemetry,
     generate,
 )
+from pantheon.engine import _sample_one
 from pantheon.backends.base import logit_uncertainty
 from pantheon.backends.looper import loopcd
 
@@ -223,6 +224,13 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(len(res.rewinds), 0)
         # Supervisor threshold restored cleanly after generate() returns
         self.assertAlmostEqual(sup.threshold, 0.72, places=6)
+
+    def test_presence_penalty_sampling(self):
+        gen = torch.Generator().manual_seed(0)
+        logits = torch.tensor([[2.0, 1.5, 0.0]])
+        self.assertEqual(_sample_one(logits, 0.0, 0.95, 20, gen, presence_penalty=0.0, seen_ids={0}), 0)
+        # Penalizing token 0 by 1.5 drops it below token 1 (0.5 < 1.5)
+        self.assertEqual(_sample_one(logits, 0.0, 0.95, 20, gen, presence_penalty=1.5, seen_ids={0}), 1)
 
 
 if __name__ == "__main__":

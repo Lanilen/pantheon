@@ -103,6 +103,7 @@ class GenerationConfig:
     temp: float = 0.0
     top_p: float = 0.95
     top_k: int = 20
+    presence_penalty: float = 0.0
     seed: int = 0
 
     # Boundary stack & rewind guardrails

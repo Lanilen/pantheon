@@ -83,10 +83,26 @@ class LexicalSupervisor:
         return False, 0.0, 0, ""
 
 
-def _sample_one(logits: torch.Tensor, temp: float, top_p: float, top_k: int, gen: torch.Generator) -> int:
+def _sample_one(
+    logits: torch.Tensor,
+    temp: float,
+    top_p: float,
+    top_k: int,
+    gen: torch.Generator,
+    *,
+    presence_penalty: float = 0.0,
+    seen_ids: set[int] | None = None,
+) -> int:
+    lg = logits[0].float()
+    if presence_penalty > 0.0 and seen_ids:
+        lg = lg.clone()
+        idx = torch.tensor(list(seen_ids), dtype=torch.long, device=lg.device)
+        idx = idx[(idx >= 0) & (idx < lg.shape[-1])]
+        if idx.numel() > 0:
+            lg[idx] -= float(presence_penalty)
     if temp <= 0:
-        return int(logits[0].argmax(-1).item())
-    lg = logits[0].float() / temp
+        return int(lg.argmax(-1).item())
+    lg = lg / temp
     if top_k > 0:
         v, _ = lg.topk(min(top_k, lg.shape[-1]), -1)
         lg = lg.masked_fill(lg < v[-1], float("-inf"))
@@ -199,7 +215,11 @@ def generate(
     finish = "length"
 
     while total_steps < cfg.max_new and len(gen_ids) < cfg.max_new:
-        nxt = _sample_one(logits, cfg.temp, cfg.top_p, cfg.top_k, gen)
+        seen = set(gen_ids) if cfg.presence_penalty > 0.0 else None
+        nxt = _sample_one(
+            logits, cfg.temp, cfg.top_p, cfg.top_k, gen,
+            presence_penalty=cfg.presence_penalty, seen_ids=seen,
+        )
         gen_ids.append(nxt)
         piece = backend.decode_token(nxt)
         gen_pieces.append(piece)
@@ -564,6 +584,7 @@ class PantheonKit:
         max_new: int = 1024,
         thinking: bool = True,
         temp: float = 0.0,
+        presence_penalty: float = 0.0,
         seed: int = 0,
         messages: list[dict] | None = None,
         backend_kwargs: dict | None = None,
@@ -614,6 +635,7 @@ class PantheonKit:
             thinking=thinking,
             max_new=max_new,
             temp=temp,
+            presence_penalty=presence_penalty,
             seed=seed,
             require_confirm=(pre_sup is not None and onset_sup is not None),
             require_substantive=(pre_sup is not None),
