@@ -1,0 +1,231 @@
+"""Thought-unit boundary tracking and lexical backtrack / contradiction detection.
+
+Tracks discrete structural units during generation (paragraphs, lines, sentences, steps,
+code comments) so Pantheon can pin backend cache snapshots at meaningful thought starts
+(`t0`) and label or confirm logical backtracks ("wait, no", "actually, that's wrong", etc.).
+"""
+from __future__ import annotations
+
+import collections
+import dataclasses
+import re
+from typing import Any
+
+import torch
+
+
+# Patterns indicating a logical backtrack / self-correction / revision in thinking or code comments.
+BACKTRACK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("wait_pivot", re.compile(r"(?:^|[\s.,;:(\-])wait(?:\s+a\s+(?:sec(?:ond)?|minute|moment))?[,!.:]?\s+(?:no|but|that|let|if|is|are|did|hold|actually|we|i\b)", re.IGNORECASE)),
+    ("wait_comma", re.compile(r"(?:^|\n|[.!?]\s+)wait[,!]\s+", re.IGNORECASE)),
+    ("hold_on", re.compile(r"\bhold\s+on\b", re.IGNORECASE)),
+    ("actually_no", re.compile(r"\bactually[,\s]+(?:no|wait|that'?s|it'?s\s+not|we\s+need|let'?s|i\s+(?:made|missed|forgot|misread))", re.IGNORECASE)),
+    ("no_wait", re.compile(r"(?:^|\n|[.!?]\s+)no[,!]\s+(?:wait|that|actually|it|let|we|i\b)", re.IGNORECASE)),
+    ("wrong_realization", re.compile(r"\b(?:that'?s|this\s+is|that\s+is)\s+(?:not\s+right|wrong|incorrect|impossible|a\s+mistake)\b", re.IGNORECASE)),
+    ("recheck", re.compile(r"\blet\s+(?:me|us)\s+(?:re-?check|re-?read|re-?think|recalculate|recompute|start\s+over|try\s+again|double[- ]check)\b", re.IGNORECASE)),
+    ("mistake_word", re.compile(r"\b(?:oops|my\s+bad|i\s+made\s+a\s+mistake|i\s+misread|i\s+miscalculated|contradiction)\b", re.IGNORECASE)),
+    ("doesnt_work", re.compile(r"\b(?:doesn'?t|does\s+not|won'?t|cannot|can'?t)\s+(?:work|match|make\s+sense|hold|satisfy)\b", re.IGNORECASE)),
+    ("hmm_pivot", re.compile(r"\bhmm+[,.!?\s]+(?:no|wait|that|actually|but|why)\b", re.IGNORECASE)),
+)
+
+# Strict contradiction / error patterns for 2-stage rewind confirmation (excludes benign "let me test/check").
+CONTRADICTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("wait_neg", re.compile(r"\bwait[,!.:]?\s+(?:no|but|that'?s\s+(?:not|wrong|incorrect)|this\s+is\s+(?:not|wrong)|actually|it'?s\s+not)\b", re.IGNORECASE)),
+    ("actually_no", re.compile(r"\bactually[,\s]+(?:no|wait|that'?s|it'?s\s+not|we\s+need|i\s+(?:made|missed|forgot|misread))", re.IGNORECASE)),
+    ("no_wait", re.compile(r"(?:^|\n|[.!?]\s+)no[,!]\s+(?:wait|that|actually|it)\b", re.IGNORECASE)),
+    ("wrong_realization", re.compile(r"\b(?:that'?s|this\s+is|that\s+is)\s+(?:not\s+(?:quite\s+)?right|wrong|incorrect|impossible|a\s+mistake|backwards)\b", re.IGNORECASE)),
+    ("mistake_word", re.compile(r"\b(?:oops|my\s+bad|i\s+made\s+a\s+mistake|i\s+misread|i\s+miscalculated|contradiction|bug)\b", re.IGNORECASE)),
+    ("doesnt_work", re.compile(r"\b(?:doesn'?t|does\s+not|won'?t|cannot|can'?t)\s+(?:work|match|make\s+sense|hold|satisfy|handle)\b", re.IGNORECASE)),
+    ("hold_on", re.compile(r"\bhold\s+on\b", re.IGNORECASE)),
+)
+
+# Empty meta-filler phrases that carry no substantive correction yet.
+_META_FILLER_RE = re.compile(
+    r"\b(?:wait|hold\s+on|actually|no|oops|hmm+|that'?s|this\s+is|that\s+is|"
+    r"not\s+(?:quite\s+)?right(?:\s+either)?|wrong|incorrect|let\s+(?:me|us)|"
+    r"i\s+need\s+to|i\s+should|think(?:\s+about\s+this)?|reconsider|re-?read|re-?check|"
+    r"check\s+again|more\s+carefully|carefully|again|the\s+problem|the\s+question|"
+    r"the\s+prompt|step\s+by\s+step|look\s+at|for\s+a\s+(?:second|moment|minute)|"
+    r"a\s+bit|really|just|so|and|but|or|the|this|that|it|is|be|to|of|in|on|for|a|an)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclasses.dataclass
+class BacktrackMatch:
+    rule: str
+    matched_text: str
+    char_start: int
+    char_end: int
+
+
+@dataclasses.dataclass
+class ThoughtCheckpoint:
+    """A pinned thought-unit start boundary `t0` on the checkpoint stack."""
+
+    unit_id: int
+    gen_idx: int                               # number of generated tokens BEFORE this boundary
+    abs_seq_len: int                           # backend KV/cache sequence length at this boundary
+    snapshot: Any                              # opaque backend snapshot returned by `backend.snapshot()`
+    hidden_anchor: torch.Tensor | None = None  # monitored hidden state h_{t0} for drift features
+    text_prefix_tail: str = ""
+    boundary_reason: str = "init"
+    rewind_count: int = 0
+
+
+def detect_lexical_backtrack(text: str, lookback_chars: int = 160) -> BacktrackMatch | None:
+    """Scan the tail of generated text for a logical backtrack cue."""
+    if not text:
+        return None
+    offset = max(0, len(text) - lookback_chars)
+    window = text[offset:]
+    for name, pat in BACKTRACK_PATTERNS:
+        m = pat.search(window)
+        if m is not None:
+            return BacktrackMatch(
+                rule=name,
+                matched_text=m.group(0),
+                char_start=offset + m.start(),
+                char_end=offset + m.end(),
+            )
+    return None
+
+
+def detect_strict_contradiction(text: str, lookback_chars: int = 200) -> BacktrackMatch | None:
+    """Detect an explicit contradiction or error realization (excluding benign verification)."""
+    if not text:
+        return None
+    offset = max(0, len(text) - lookback_chars)
+    window = text[offset:]
+    for name, pat in CONTRADICTION_PATTERNS:
+        m = pat.search(window)
+        if m is not None:
+            return BacktrackMatch(
+                rule=name,
+                matched_text=m.group(0),
+                char_start=offset + m.start(),
+                char_end=offset + m.end(),
+            )
+    return None
+
+
+def has_substantive_realization(realization_text: str, min_content_tokens: int = 4) -> bool:
+    """Return True iff the clause after the contradiction cue has real content, not meta-filler."""
+    m = detect_strict_contradiction(realization_text, lookback_chars=len(realization_text) + 16)
+    if m is None:
+        m = detect_lexical_backtrack(realization_text, lookback_chars=len(realization_text) + 16)
+    tail = realization_text[m.char_end :] if m is not None else realization_text
+    cleaned = re.sub(r"```[a-zA-Z]*", " ", tail)
+    cleaned = _META_FILLER_RE.sub(" ", cleaned)
+    content_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]{1,}|-?\d+(?:\.\d+)?|[+\-*/=<>!%]+", cleaned)
+    return len(content_tokens) >= min_content_tokens
+
+
+def find_all_lexical_backtracks(text: str) -> list[BacktrackMatch]:
+    """Find all non-overlapping lexical backtrack cues in a full trace (for offline labeling)."""
+    raw: list[BacktrackMatch] = []
+    for name, pat in BACKTRACK_PATTERNS:
+        for m in pat.finditer(text):
+            raw.append(BacktrackMatch(rule=name, matched_text=m.group(0), char_start=m.start(), char_end=m.end()))
+    raw.sort(key=lambda x: (x.char_start, -(x.char_end - x.char_start)))
+    merged: list[BacktrackMatch] = []
+    last_end = -1
+    for m in raw:
+        if m.char_start >= last_end:
+            merged.append(m)
+            last_end = m.char_end
+    return merged
+
+
+def classify_boundary(prev_text: str, new_piece: str) -> str | None:
+    """Return a boundary type if `new_piece` ends a discrete thought unit, else None."""
+    if not new_piece:
+        return None
+    combined = (prev_text[-8:] if prev_text else "") + new_piece
+    if "<think>" in new_piece:
+        return "think_open"
+    if "\n\n" in combined[-len(new_piece) - 2 :]:
+        return "paragraph"
+    if new_piece.endswith("\n") or "\n" in new_piece:
+        return "newline"
+    if re.search(r"(?<!\d)[.!?]\s+$", combined):
+        return "sentence"
+    if re.search(r"\n\s*(?:#|//|-\s|\d+\.\s)$", combined):
+        return "unit_marker"
+    return None
+
+
+class BoundaryStack:
+    """Bounded stack of thought-unit checkpoints supporting rewind and multi-level escalation."""
+
+    def __init__(self, max_checkpoints: int = 16, min_unit_tokens: int = 6):
+        self.max_checkpoints = max_checkpoints
+        self.min_unit_tokens = min_unit_tokens
+        self._stack: collections.deque[ThoughtCheckpoint] = collections.deque(maxlen=max_checkpoints)
+        self._next_unit_id = 0
+
+    def __len__(self) -> int:
+        return len(self._stack)
+
+    @property
+    def latest(self) -> ThoughtCheckpoint | None:
+        return self._stack[-1] if self._stack else None
+
+    def all(self) -> list[ThoughtCheckpoint]:
+        return list(self._stack)
+
+    def can_push(self, gen_idx: int, force: bool = False) -> bool:
+        if force or not self._stack:
+            return True
+        return (gen_idx - self._stack[-1].gen_idx) >= self.min_unit_tokens
+
+    def push(
+        self,
+        gen_idx: int,
+        abs_seq_len: int,
+        snapshot: Any,
+        hidden_anchor: torch.Tensor | None = None,
+        text_prefix_tail: str = "",
+        boundary_reason: str = "unit",
+        force: bool = False,
+    ) -> ThoughtCheckpoint | None:
+        if not self.can_push(gen_idx, force=force):
+            return None
+        cp = ThoughtCheckpoint(
+            unit_id=self._next_unit_id,
+            gen_idx=gen_idx,
+            abs_seq_len=abs_seq_len,
+            snapshot=snapshot,
+            hidden_anchor=hidden_anchor.detach().clone() if hidden_anchor is not None else None,
+            text_prefix_tail=text_prefix_tail[-80:],
+            boundary_reason=boundary_reason,
+        )
+        self._next_unit_id += 1
+        self._stack.append(cp)
+        return cp
+
+    def select_rewind_target(
+        self,
+        current_gen_idx: int,
+        min_rewind_tokens: int = 4,
+        depth_back: int = 0,
+        max_rewinds_per_unit: int = 2,
+    ) -> ThoughtCheckpoint | None:
+        """Pick a boundary `t0` to rewind to, escalating deeper if a boundary was already retried."""
+        if not self._stack:
+            return None
+        eligible = [cp for cp in self._stack if (current_gen_idx - cp.gen_idx) >= min_rewind_tokens]
+        if not eligible:
+            return None
+        idx = max(0, len(eligible) - 1 - depth_back)
+        while idx > 0 and eligible[idx].rewind_count >= max_rewinds_per_unit:
+            idx -= 1
+        target = eligible[idx]
+        if target.rewind_count >= max_rewinds_per_unit:
+            return None
+        return target
+
+    def truncate_after(self, target_gen_idx: int) -> None:
+        """Drop any checkpoints strictly after `target_gen_idx` following a rewind."""
+        while self._stack and self._stack[-1].gen_idx > target_gen_idx:
+            self._stack.pop()

@@ -1,0 +1,182 @@
+"""End-to-end closed-loop engine tests on a zero-dependency `DummyBackend`."""
+from __future__ import annotations
+
+import unittest
+
+import torch
+
+from pantheon import (
+    BackendSession,
+    CarryOverSpec,
+    Expert,
+    ExpertConfig,
+    GenerationConfig,
+    LexicalSupervisor,
+    ModelBackend,
+    PantheonKit,
+    PantheonMoE,
+    PantheonSupervisor,
+    StepTelemetry,
+    generate,
+)
+from pantheon.backends.base import logit_uncertainty
+
+
+class _DummyTokenizer:
+    def __init__(self, tokens: list[str]):
+        self._id2tok = tokens
+        self._tok2id = {t: i for i, t in enumerate(tokens)}
+
+    def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+        if text == "\n\n":
+            return [self._tok2id["\n\n"]]
+        if text == "\n":
+            return [self._tok2id["\n"]]
+        return [self._tok2id["Prompt:"]]
+
+    def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
+        return "".join(self._id2tok[i] for i in ids)
+
+
+class _ScriptedBackend(ModelBackend):
+    """Deterministic scripted backend that emits a wrong branch once, then corrects after rewind."""
+
+    TOKENS = [
+        "<eos>", "</think>", "\n", "\n\n", "Prompt:",
+        "First ", "plan ", "step ", "one ", "here",
+        "Wrong ", "path ", "calc ", "1+1=3 ", "bad ",
+        "Wait, ", "no, ", "that's ", "wrong: ", "1+1=2 ", "not ", "3.",
+        "Clean ", "answer ", "is ", "2.",
+    ]
+
+    def __init__(self, d_model: int = 32):
+        self._d = d_model
+        self._tok = _DummyTokenizer(self.TOKENS)
+        self._t2i = self._tok._tok2id
+        self.restore_calls = 0
+
+    @property
+    def d_model(self) -> int:
+        return self._d
+
+    @property
+    def device(self) -> str:
+        return "cpu"
+
+    @property
+    def tokenizer(self):
+        return self._tok
+
+    @property
+    def stop_token_id(self) -> int:
+        return 0
+
+    @property
+    def think_end_token_id(self) -> int:
+        return 1
+
+    def new_session(self, **kwargs) -> BackendSession:
+        t = self._t2i
+        # Script 1 (before rewind): plan -> newline -> wrong path (20+ toks) -> Wait, no, that's wrong: 1+1=2 not 3.\n -> ...
+        plan = [t["First "], t["plan "], t["step "], t["one "], t["here"], t["\n"]]
+        wrong = [t["Wrong "], t["path "], t["calc "], t["1+1=3 "], t["bad "]] * 4
+        real = [t["Wait, "], t["no, "], t["that's "], t["wrong: "], t["1+1=2 "], t["not "], t["3."], t["\n"]]
+        tail = [t["Clean "], t["answer "], t["is "], t["2."], t["\n"], t["</think>"], t["\n\n"], t["2."], t["<eos>"]]
+        return BackendSession(
+            seq_len=0,
+            cur_pos=-1,
+            state={
+                "script_before": plan + wrong + real + tail,
+                "script_after": [t["Clean "], t["answer "], t["is "], t["2."], t["\n"], t["</think>"], t["\n\n"], t["2."], t["<eos>"]],
+                "rewound": False,
+                "cursor": 0,
+            },
+        )
+
+    def step(self, session: BackendSession, token_ids: torch.Tensor, *, is_prefill: bool = False):
+        L = int(token_ids.shape[1])
+        session.seq_len += L
+        session.cur_pos += L
+        st = session.state
+        script = st["script_after"] if st["rewound"] else st["script_before"]
+        nxt = script[min(st["cursor"], len(script) - 1)]
+        if not is_prefill:
+            st["cursor"] += 1
+
+        logits = torch.full((1, len(self.TOKENS)), -5.0)
+        logits[0, nxt] = 5.0
+        h = torch.ones((1, self._d)) * (0.1 * session.seq_len)
+        ent, t1, margin = logit_uncertainty(logits)
+        return logits, StepTelemetry(anchor=h, hidden=h, entropy=ent, top1_prob=t1, margin=margin)
+
+    def snapshot(self, session: BackendSession, store_device: str | None = "cpu"):
+        return {"seq_len": session.seq_len, "cur_pos": session.cur_pos}
+
+    def restore(self, session: BackendSession, snap_t0, *, snap_t2=None, snap_t1=None, carry=None, nav_vec=None):
+        self.restore_calls += 1
+        session.seq_len = snap_t0["seq_len"]
+        session.cur_pos = snap_t0["cur_pos"]
+        session.state["rewound"] = True
+        session.state["cursor"] = 0
+        return {"rewound": 1.0}
+
+
+class TestEngine(unittest.TestCase):
+    def test_baseline_and_2stage_rewind(self):
+        b = _ScriptedBackend()
+        res_base = generate(b, "q", GenerationConfig(max_new=80))
+        self.assertEqual(res_base.finish, "stop")
+        self.assertIn("Wrong path", res_base.final_text)
+        self.assertEqual(len(res_base.rewinds), 0)
+
+        b2 = _ScriptedBackend()
+        cfg = GenerationConfig(
+            max_new=80,
+            min_unit_tokens=4,
+            min_rewind_tokens=8,
+            min_crystal_tokens=4,
+            max_crystal_tokens=16,
+            require_confirm=True,
+            require_substantive=True,
+            pin_entropy_thr=None,
+        )
+        res_rw = generate(
+            b2,
+            "q",
+            cfg,
+            carry=CarryOverSpec(kind="hard", timing="t2"),
+            supervisor=LexicalSupervisor(),
+        )
+        self.assertEqual(res_rw.finish, "stop")
+        self.assertEqual(len(res_rw.rewinds), 1)
+        self.assertEqual(b2.restore_calls, 1)
+        # Dead-end detour pruned cleanly out of final text & KV!
+        self.assertNotIn("Wrong path", res_rw.final_text)
+        self.assertLess(res_rw.final_kv_len, res_base.final_kv_len)
+
+    def test_convergence_head_thinking_effort_knob(self):
+        b = _ScriptedBackend()
+        done_exp = Expert(ExpertConfig(d_model=32, gdn_dim=0, bottleneck=8, hidden=8))
+        with torch.no_grad():
+            done_exp.head_pull.weight.zero_()
+            done_exp.head_pull.bias.fill_(5.0)
+        done_sup = PantheonSupervisor(done_exp, threshold=0.8, min_consecutive=2, device="cpu", label="done")
+        cfg = GenerationConfig(max_new=80, min_think_tokens=4, pin_entropy_thr=None)
+        res = generate(b, "q", cfg, close_think_supervisor=done_sup)
+        self.assertTrue(res.closed_by_supervisor)
+        self.assertIn("</think>", res.final_text)
+
+    def test_pantheon_kit_high_level(self):
+        b = _ScriptedBackend()
+        oly = Expert(ExpertConfig(d_model=32, gdn_dim=0, bottleneck=8, hidden=8))
+        specs = {"apollo": Expert(ExpertConfig(d_model=32, gdn_dim=0, bottleneck=4, hidden=6))}
+        pan = PantheonMoE(specs, top_k=1, shared_expert=oly, residual_scale=0.1)
+        done = Expert(ExpertConfig(d_model=32, gdn_dim=0, bottleneck=8, hidden=8))
+        kit = PantheonKit(pre_model=pan, onset_model=pan, done_model=done, device="cpu")
+        for effort in ("off", "low", "medium", "high"):
+            res = kit.generate(b, "q", effort=effort, max_new=80)
+            self.assertEqual(res.finish, "stop")
+
+
+if __name__ == "__main__":
+    unittest.main()

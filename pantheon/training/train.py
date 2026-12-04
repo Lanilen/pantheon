@@ -1,0 +1,390 @@
+"""Unified trainer for Olympus (shared stem) + N-Expert PantheonMoE + Cross-Domain ConvergenceHead.
+
+Works identically on traces harvested from ANY model (`gdn_dim == 0` pure-KV or hybrid KV+GDN).
+Automatically calibrates `(top_k, residual_scale)` on held-out validation traces and verifies
+safetensors round-trip fidelity before writing `pantheon_summary.json`.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+
+from pantheon.model import Expert, ExpertConfig, PantheonMoE
+from pantheon.training.metrics import (
+    auroc,
+    calibrate_pantheon,
+    eval_expert,
+    eval_pantheon,
+    get_state_feat,
+    get_target_labels,
+    split_traces,
+)
+
+
+def _infer_dims(traces: list[dict]) -> tuple[int, int]:
+    d_model = int(traces[0]["h_t"].shape[-1])
+    sf = traces[0].get("state_feat")
+    if sf is None:
+        sf = traces[0].get("gdn_feat")
+    gdn_dim = int(sf.shape[-1]) if (sf is not None and sf.ndim >= 2) else 0
+    return d_model, gdn_dim
+
+
+def train_olympus(
+    train_traces: list[dict],
+    val_traces: list[dict],
+    *,
+    target: str,
+    epochs: int = 16,
+    lr: float = 1e-3,
+    bottleneck: int = 64,
+    hidden: int = 96,
+    use_gru: bool = True,
+    seed: int = 0,
+    device: str = "cuda",
+) -> tuple[Expert, dict]:
+    """Train the always-on shared generalist stem (`Olympus`)."""
+    torch.manual_seed(seed)
+    d_model, gdn_dim = _infer_dims(train_traces)
+    cfg = ExpertConfig(
+        d_model=d_model,
+        gdn_dim=gdn_dim,
+        bottleneck=bottleneck,
+        hidden=hidden,
+        use_gru=use_gru,
+    )
+    model = Expert(cfg).to(device)
+
+    n_pos = sum(float(get_target_labels(t, target).sum().item()) for t in train_traces)
+    n_tot = sum(len(get_target_labels(t, target)) for t in train_traces)
+    pos_weight = torch.tensor([min(30.0, (n_tot - n_pos) / max(1.0, n_pos))], device=device)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2)
+
+    best_auc = -1.0
+    best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    best_metrics: dict = {}
+
+    for ep in range(1, epochs + 1):
+        model.train()
+        for idx in torch.randperm(len(train_traces)).tolist():
+            tr = train_traces[idx]
+            h_t = tr["h_t"].to(device).unsqueeze(0)
+            h_t0 = tr["h_t0"].to(device).unsqueeze(0)
+            st = get_state_feat(tr, device)
+            sc = tr["scalar_feat"].to(device).unsqueeze(0)
+            y = get_target_labels(tr, target).to(device).unsqueeze(0)
+
+            opt.zero_grad(set_to_none=True)
+            pl, _, _ = model(h_t, h_t0, st, sc)
+            loss = F.binary_cross_entropy_with_logits(pl, y, pos_weight=pos_weight)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+
+        m = eval_expert(model, val_traces, target, device=device)
+        if m["auroc"] == m["auroc"] and m["auroc"] > best_auc:
+            best_auc = m["auroc"]
+            best_metrics = {"epoch": ep, **m}
+            best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+    model.load_state_dict({k: v.to(device) for k, v in best_sd.items()})
+    model.eval()
+    return model, best_metrics
+
+
+def train_residual_specialist(
+    olympus: Expert,
+    train_traces: list[dict],
+    val_traces: list[dict],
+    *,
+    target: str,
+    residual_scale: float = 0.5,
+    epochs: int = 12,
+    lr: float = 1e-3,
+    bottleneck: int = 32,
+    hidden: int = 48,
+    device: str = "cuda",
+) -> Expert:
+    """Train a tiny zero-init domain residual specialist on top of frozen `Olympus`."""
+    torch.manual_seed(0)
+    cfg = ExpertConfig(
+        d_model=olympus.cfg.d_model,
+        gdn_dim=olympus.cfg.gdn_dim,
+        bottleneck=bottleneck,
+        hidden=hidden,
+        use_gru=olympus.cfg.use_gru,
+    )
+    res = Expert(cfg).to(device)
+    torch.nn.init.zeros_(res.head_pull.weight)
+    torch.nn.init.zeros_(res.head_pull.bias)
+
+    olympus.eval()
+    n_pos = sum(float(get_target_labels(t, target).sum().item()) for t in train_traces)
+    n_tot = sum(len(get_target_labels(t, target)) for t in train_traces)
+    if n_pos < 1.0:
+        res.eval()
+        return res
+    pos_weight = torch.tensor([min(30.0, (n_tot - n_pos) / max(1.0, n_pos))], device=device)
+    opt = torch.optim.AdamW(res.parameters(), lr=lr, weight_decay=2e-2)
+
+    best_auc = -1.0
+    best_sd = {k: v.detach().cpu().clone() for k, v in res.state_dict().items()}
+
+    for _ in range(epochs):
+        res.train()
+        for idx in torch.randperm(len(train_traces)).tolist():
+            tr = train_traces[idx]
+            h_t = tr["h_t"].to(device).unsqueeze(0)
+            h_t0 = tr["h_t0"].to(device).unsqueeze(0)
+            st = get_state_feat(tr, device)
+            sc = tr["scalar_feat"].to(device).unsqueeze(0)
+            y = get_target_labels(tr, target).to(device).unsqueeze(0)
+            with torch.no_grad():
+                spl, _, _ = olympus(h_t, h_t0, st, sc)
+            opt.zero_grad(set_to_none=True)
+            rpl, _, _ = res(h_t, h_t0, st, sc)
+            loss = F.binary_cross_entropy_with_logits(spl + residual_scale * rpl, y, pos_weight=pos_weight)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(res.parameters(), 1.0)
+            opt.step()
+
+        pan_tmp = PantheonMoE({"d": res}, top_k=1, shared_expert=olympus, residual_scale=residual_scale).to(device)
+        m = eval_pantheon(pan_tmp, val_traces, target, device=device)
+        if m["auroc"] == m["auroc"] and m["auroc"] > best_auc:
+            best_auc = m["auroc"]
+            best_sd = {k: v.detach().cpu().clone() for k, v in res.state_dict().items()}
+
+    res.load_state_dict({k: v.to(device) for k, v in best_sd.items()})
+    res.eval()
+    return res
+
+
+def train_prompt_router(
+    pan: PantheonMoE,
+    domain_trains: list[tuple[int, list[dict]]],
+    *,
+    steps: int = 60,
+    lr: float = 5e-3,
+    device: str = "cuda",
+) -> None:
+    """Train the lightweight prompt-anchor domain router with experts frozen."""
+    for p in pan.experts.parameters():
+        p.requires_grad_(False)
+    if pan.shared_expert is not None:
+        for p in pan.shared_expert.parameters():
+            p.requires_grad_(False)
+    pan.router_norm.requires_grad_(True)
+    for p in pan.router.parameters():
+        p.requires_grad_(True)
+
+    opt = torch.optim.AdamW([pan.router_norm, *pan.router.parameters()], lr=lr, weight_decay=1e-2)
+    pairs = [(t["prompt_anchor"], dom_idx) for dom_idx, trs in domain_trains for t in trs]
+    xs = torch.stack([x for x, _ in pairs]).to(device)
+    ys = torch.tensor([y for _, y in pairs], dtype=torch.long, device=device)
+    for _ in range(steps):
+        opt.zero_grad(set_to_none=True)
+        normed = xs.float() * torch.rsqrt(xs.float().pow(2).mean(-1, keepdim=True) + 1e-5) * pan.router_norm
+        loss = F.cross_entropy(pan.router(normed), ys)
+        loss.backward()
+        opt.step()
+
+
+def _slice_done_traces(traces: list[dict]) -> list[dict]:
+    out = []
+    for tr in traces:
+        ci = tr.get("think_close_idx")
+        if ci is None or ci < 16:
+            continue
+        L = min(int(ci), int(tr["h_t"].shape[0]))
+        if L < 16 or "label_done" not in tr:
+            continue
+        y = tr["label_done"][:L].clone()
+        if float(y.sum().item()) < 1.0:
+            continue
+        sf = tr.get("state_feat") if tr.get("state_feat") is not None else tr.get("gdn_feat")
+        out.append({
+            "id": tr.get("id", ""),
+            "h_t": tr["h_t"][:L],
+            "h_t0": tr["h_t0"][:L],
+            "state_feat": sf[:L] if sf is not None else torch.empty((L, 0)),
+            "scalar_feat": tr["scalar_feat"][:L],
+            "label_done": y,
+        })
+    return out
+
+
+def train_convergence_head(
+    train_traces: list[dict],
+    val_traces: list[dict],
+    *,
+    epochs: int = 16,
+    lr: float = 1e-3,
+    bottleneck: int = 64,
+    hidden: int = 96,
+    device: str = "cuda",
+) -> tuple[Expert | None, dict]:
+    """Train unified Cross-Domain ConvergenceHead (`AthenaDone`, strictly pre-`</think>`)."""
+    tr_all = _slice_done_traces(train_traces)
+    va_all = _slice_done_traces(val_traces)
+    if not tr_all or not va_all:
+        return None, {"skipped": True, "reason": "no_closed_think_traces"}
+
+    torch.manual_seed(0)
+    d_model, gdn_dim = _infer_dims(tr_all)
+    cfg = ExpertConfig(d_model=d_model, gdn_dim=gdn_dim, bottleneck=bottleneck, hidden=hidden, use_gru=True)
+    model = Expert(cfg).to(device)
+
+    n_pos = sum(float(t["label_done"].sum().item()) for t in tr_all)
+    n_tot = sum(int(len(t["label_done"])) for t in tr_all)
+    pos_w = torch.tensor([min(30.0, (n_tot - n_pos) / max(1.0, n_pos))], device=device)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-2)
+
+    @torch.no_grad()
+    def _eval(trs: list[dict]) -> float:
+        model.eval()
+        ps, ys = [], []
+        for t in trs:
+            pl, _, _ = model(
+                t["h_t"].to(device).unsqueeze(0),
+                t["h_t0"].to(device).unsqueeze(0),
+                get_state_feat(t, device),
+                t["scalar_feat"].to(device).unsqueeze(0),
+            )
+            ps.append(torch.sigmoid(pl[0]).cpu())
+            ys.append(t["label_done"].cpu())
+        return auroc(torch.cat(ps), torch.cat(ys))
+
+    best_auc = -1.0
+    best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    for _ in range(epochs):
+        model.train()
+        for idx in torch.randperm(len(tr_all)).tolist():
+            t = tr_all[idx]
+            opt.zero_grad(set_to_none=True)
+            pl, _, _ = model(
+                t["h_t"].to(device).unsqueeze(0),
+                t["h_t0"].to(device).unsqueeze(0),
+                get_state_feat(t, device),
+                t["scalar_feat"].to(device).unsqueeze(0),
+            )
+            loss = F.binary_cross_entropy_with_logits(pl, t["label_done"].to(device).unsqueeze(0), pos_weight=pos_w)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+        auc = _eval(va_all)
+        if auc == auc and auc > best_auc:
+            best_auc = auc
+            best_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+    model.load_state_dict({k: v.to(device) for k, v in best_sd.items()})
+    model.eval()
+    return model, {"train_traces": len(tr_all), "val_traces": len(va_all), "auroc": round(best_auc, 4)}
+
+
+def train_pantheon_bundle(
+    domain_traces: dict[str, list[dict]],
+    out_dir: str | Path,
+    *,
+    val_frac: float = 0.25,
+    epochs_olympus: int = 16,
+    epochs_spec: int = 12,
+    epochs_done: int = 16,
+    train_residual_scale: float = 0.5,
+    auto_calibrate: bool = True,
+    device: str = "cuda",
+) -> dict:
+    """End-to-end one-call training of Olympus + N-Expert PantheonMoE + ConvergenceHead."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    names = list(domain_traces.keys())
+    dom_tr: dict[str, list[dict]] = {}
+    dom_va: dict[str, list[dict]] = {}
+    for name in names:
+        dom_tr[name], dom_va[name] = split_traces(domain_traces[name], val_frac=val_frac)
+
+    all_tr = [x for n in names for x in dom_tr[n]]
+    all_va = [x for n in names for x in dom_va[n]]
+    summary: dict = {"experts": names, "targets": {}}
+
+    for target, tag in (("label_strict_pre", "strict_pre"), ("label_onset", "onset")):
+        olympus, oly_m = train_olympus(all_tr, all_va, target=target, epochs=epochs_olympus, device=device)
+        oly_per = {n: eval_expert(olympus, dom_va[n], target, device=device) for n in names}
+
+        experts: dict[str, Expert] = {}
+        active_specs: list[str] = []
+        for n in names:
+            tr_bt = sum(len(x.get("bt_tok_indices", ())) for x in dom_tr[n])
+            va_bt = sum(len(x.get("bt_tok_indices", ())) for x in dom_va[n])
+            if tr_bt >= 2 and va_bt >= 1:
+                exp = train_residual_specialist(
+                    olympus, dom_tr[n], dom_va[n],
+                    target=target, residual_scale=train_residual_scale, epochs=epochs_spec, device=device,
+                )
+                chk = PantheonMoE({n: exp}, top_k=1, shared_expert=olympus, residual_scale=train_residual_scale).to(device)
+                m_chk = eval_pantheon(chk, dom_va[n], target, device=device)
+                if m_chk["auroc"] == m_chk["auroc"] and m_chk["auroc"] >= oly_per[n]["auroc"] - 0.002:
+                    active_specs.append(n)
+                else:
+                    torch.nn.init.zeros_(exp.head_pull.weight)
+                    torch.nn.init.zeros_(exp.head_pull.bias)
+            else:
+                exp = Expert(
+                    ExpertConfig(
+                        d_model=olympus.cfg.d_model,
+                        gdn_dim=olympus.cfg.gdn_dim,
+                        bottleneck=32,
+                        hidden=48,
+                        use_gru=olympus.cfg.use_gru,
+                    )
+                ).to(device)
+                torch.nn.init.zeros_(exp.head_pull.weight)
+                torch.nn.init.zeros_(exp.head_pull.bias)
+                exp.eval()
+            experts[n] = exp
+
+        pan = PantheonMoE(
+            experts, top_k=min(2, len(names)), shared_expert=olympus, residual_scale=train_residual_scale
+        ).to(device)
+        train_prompt_router(pan, [(i, dom_tr[n]) for i, n in enumerate(names)], device=device)
+        pan.eval()
+
+        # Router held-out accuracy
+        val_xs = torch.stack([tr["prompt_anchor"] for n in names for tr in dom_va[n]]).to(device)
+        val_ys = torch.tensor([i for i, n in enumerate(names) for _ in dom_va[n]], dtype=torch.long, device=device)
+        with torch.no_grad():
+            r_probs = pan.route(val_xs)
+            r_top1 = float((r_probs.argmax(-1) == val_ys).float().mean().item())
+
+        if auto_calibrate:
+            best_tk, best_sc, pan_all = calibrate_pantheon(pan, all_va, target, device=device)
+        else:
+            best_tk, best_sc = pan.top_k, pan.residual_scale
+            pan_all = eval_pantheon(pan, all_va, target, device=device)
+
+        pan.save_bundle(out / tag, tag=tag, extra_meta={"router_top1": round(r_top1, 4)})
+        # Round-trip verification
+        pan_rt = PantheonMoE.load_bundle(out / tag, device=device)
+        rt_m = eval_pantheon(pan_rt, all_va, target, device=device)
+        if pan_all["auroc"] == pan_all["auroc"]:
+            assert abs(rt_m["auroc"] - pan_all["auroc"]) < 1e-4, "Bundle round-trip mismatch!"
+
+        summary["targets"][tag] = {
+            "olympus_all": oly_m,
+            "pantheon_all": pan_all,
+            "top_k": best_tk,
+            "residual_scale": best_sc,
+            "router_top1": round(r_top1, 4),
+            "active_specialists": active_specs,
+        }
+
+    done_model, done_m = train_convergence_head(all_tr, all_va, epochs=epochs_done, device=device)
+    if done_model is not None:
+        done_model.save(out / "convergence.safetensors")
+    summary["convergence"] = done_m
+
+    with open(out / "pantheon_summary.json", "w") as f:
+        json.dump(summary, f, indent=2)
+    return summary
