@@ -20,6 +20,7 @@ from pantheon import (
     generate,
 )
 from pantheon.backends.base import logit_uncertainty
+from pantheon.backends.looper import loopcd
 
 
 class _DummyTokenizer:
@@ -178,6 +179,50 @@ class TestEngine(unittest.TestCase):
         for effort in ("off", "low", "medium", "high"):
             res = kit.generate(b, "q", effort=effort, max_new=80)
             self.assertEqual(res.finish, "stop")
+
+    def test_loopcd_rms_preservation(self):
+        m0 = torch.randn(1, 4, 32)
+        m1 = m0 + 0.5 * torch.randn(1, 4, 32)
+        out0 = loopcd(m1, m0, 0.0)
+        self.assertTrue(torch.equal(out0, m1))
+        out15 = loopcd(m1, m0, 0.15)
+        rms_in = torch.sqrt(m1.pow(2).mean(dim=-1))
+        rms_out = torch.sqrt(out15.pow(2).mean(dim=-1))
+        self.assertTrue(torch.allclose(rms_in, rms_out, atol=1e-4))
+        self.assertFalse(torch.allclose(out15, m1))
+
+    def test_domain_rewind_guardrails(self):
+        b = _ScriptedBackend()
+        oly = Expert(ExpertConfig(d_model=32, gdn_dim=0, bottleneck=8, hidden=8))
+        with torch.no_grad():
+            oly.head_pull.weight.zero_()
+            oly.head_pull.bias.fill_(5.0)
+        specs = {
+            "apollo": Expert(ExpertConfig(d_model=32, gdn_dim=0, bottleneck=4, hidden=6)),
+            "artemis": Expert(ExpertConfig(d_model=32, gdn_dim=0, bottleneck=4, hidden=6)),
+        }
+        pan = PantheonMoE(specs, top_k=1, shared_expert=oly, residual_scale=0.0)
+        # Force router to pick artemis (index 1)
+        with torch.no_grad():
+            pan.router.weight.zero_()
+            pan.router.bias.copy_(torch.tensor([-5.0, 5.0]))
+        sup = PantheonSupervisor(pan, threshold=0.72, min_consecutive=1, device="cpu")
+        cfg = GenerationConfig(
+            max_new=80,
+            min_unit_tokens=4,
+            min_rewind_tokens=8,
+            min_crystal_tokens=4,
+            max_crystal_tokens=16,
+            require_confirm=False,
+            require_substantive=False,
+            pin_entropy_thr=None,
+            domain_pre_thresholds={"artemis": 0.9999},
+            domain_max_rewinds={"artemis": 0},
+        )
+        res = generate(b, "q", cfg, carry=CarryOverSpec(kind="hard", timing="t2"), supervisor=sup)
+        self.assertEqual(len(res.rewinds), 0)
+        # Supervisor threshold restored cleanly after generate() returns
+        self.assertAlmostEqual(sup.threshold, 0.72, places=6)
 
 
 if __name__ == "__main__":

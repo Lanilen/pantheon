@@ -120,6 +120,10 @@ class GenerationConfig:
     snap_device: str | None = "cpu"
     allow_rewind_outside_think: bool = False
 
+    # Optional per-domain rewind guardrails (e.g. conservative code domains so self-checks don't burn budget)
+    domain_pre_thresholds: dict[str, float] = dataclasses.field(default_factory=dict)
+    domain_max_rewinds: dict[str, int] = dataclasses.field(default_factory=dict)
+
     # Thinking-effort knob (via ConvergenceHead / AthenaDone)
     min_think_tokens: int = 96
 

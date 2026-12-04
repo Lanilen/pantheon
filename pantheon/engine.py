@@ -147,6 +147,17 @@ def generate(
         if sup is not None:
             sup.reset(prompt_anchor=telem.anchor[0])
 
+    # Apply optional per-domain rewind guardrails based on the prompt's top-1 routed expert.
+    eff_max_rewinds = cfg.max_total_rewinds
+    orig_pre_thr = getattr(supervisor, "threshold", None) if supervisor is not None else None
+    routed_weights = getattr(supervisor, "last_route_weights", None) if supervisor is not None else None
+    if routed_weights:
+        top_dom = max(routed_weights.items(), key=lambda kv: kv[1])[0]
+        if top_dom in cfg.domain_max_rewinds:
+            eff_max_rewinds = int(cfg.domain_max_rewinds[top_dom])
+        if top_dom in cfg.domain_pre_thresholds and supervisor is not None and hasattr(supervisor, "threshold"):
+            supervisor.threshold = float(cfg.domain_pre_thresholds[top_dom])
+
     stack.push(
         gen_idx=0,
         abs_seq_len=abs_len_0,
@@ -321,7 +332,7 @@ def generate(
                     depth_back=crystal_depth,
                     max_rewinds_per_unit=cfg.max_rewinds_per_unit,
                 )
-                if target is not None and carry is not None and len(rewinds) < cfg.max_total_rewinds:
+                if target is not None and carry is not None and len(rewinds) < eff_max_rewinds:
                     pruned_txt = "".join(gen_pieces[target.gen_idx : crystal_t1_idx])
                     fp = (target.gen_idx, " ".join(pruned_txt.split())[:160])
                     if fp in pruned_fingerprints:
@@ -378,7 +389,7 @@ def generate(
             supervisor is not None
             and carry is not None
             and cooldown == 0
-            and len(rewinds) < cfg.max_total_rewinds
+            and len(rewinds) < eff_max_rewinds
             and (in_think or cfg.allow_rewind_outside_think)
         )
         if can_supervise:
@@ -452,6 +463,9 @@ def generate(
                             )
                         )
 
+    if supervisor is not None and orig_pre_thr is not None and hasattr(supervisor, "threshold"):
+        supervisor.threshold = orig_pre_thr
+
     return GenerationResult(
         prompt_len=prompt_len,
         final_ids=gen_ids,
@@ -481,9 +495,18 @@ class EffortPreset:
 
 EFFORT_PRESETS: dict[str, EffortPreset] = {
     "off":    EffortPreset(done_threshold=None, min_think_tokens=96,  skip_thr=None, skip_thr_answer=None),
-    "low":    EffortPreset(done_threshold=0.50, min_think_tokens=48,  skip_thr=0.65, skip_thr_answer=0.40),
-    "medium": EffortPreset(done_threshold=0.90, min_think_tokens=96,  skip_thr=0.85, skip_thr_answer=0.50),
-    "high":   EffortPreset(done_threshold=0.98, min_think_tokens=160, skip_thr=0.92, skip_thr_answer=0.60),
+    "low":    EffortPreset(done_threshold=0.35, min_think_tokens=48,  skip_thr=None, skip_thr_answer=None),
+    "medium": EffortPreset(done_threshold=0.80, min_think_tokens=80,  skip_thr=None, skip_thr_answer=None),
+    "high":   EffortPreset(done_threshold=0.98, min_think_tokens=160, skip_thr=None, skip_thr_answer=None),
+}
+
+DEFAULT_DOMAIN_PRE_THRESHOLDS: dict[str, float] = {
+    "artemis": 0.85,
+    "hephaestus": 0.85,
+}
+DEFAULT_DOMAIN_MAX_REWINDS: dict[str, int] = {
+    "artemis": 1,
+    "hephaestus": 1,
 }
 
 
@@ -595,6 +618,8 @@ class PantheonKit:
             require_confirm=(pre_sup is not None and onset_sup is not None),
             require_substantive=(pre_sup is not None),
             pin_entropy_thr=(1.5 if pre_sup is not None else None),
+            domain_pre_thresholds=dict(DEFAULT_DOMAIN_PRE_THRESHOLDS),
+            domain_max_rewinds=dict(DEFAULT_DOMAIN_MAX_REWINDS),
             min_think_tokens=preset.min_think_tokens,
             backend_kwargs=bkw,
         )

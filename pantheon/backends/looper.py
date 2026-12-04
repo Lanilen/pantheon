@@ -28,6 +28,16 @@ from pantheon.cache import (
 from pantheon.types import CarryOverSpec, StepTelemetry
 
 
+def loopcd(m_last: torch.Tensor, m_ref: torch.Tensor, omega: float) -> torch.Tensor:
+    """RMS-matched LoopCD readout nudge matching `looper.model.loopcd` bit-for-bit."""
+    if not omega:
+        return m_last
+    h = m_last.float() + float(omega) * (m_last.float() - m_ref.float())
+    rms_orig = torch.sqrt(m_last.float().pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+    rms_new = torch.sqrt(h.pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+    return (h * (rms_orig / rms_new)).to(m_last.dtype)
+
+
 @torch.no_grad()
 def sync_pass_caches(
     caches: list,
@@ -118,7 +128,8 @@ class LooperBackend(ModelBackend):
         tokenizer,
         *,
         T: int = 4,
-        halt_thr: float | None = 0.92,
+        halt_thr: float | None = 0.98,
+        omega: float = 0.15,
         skip_gate=None,
         skip_thr: float | None = None,
         skip_thr_answer: float | None = None,
@@ -129,7 +140,9 @@ class LooperBackend(ModelBackend):
         self._tok = tokenizer
         self.T = int(T)
         self.halt_thr = halt_thr
-        self.skip_gate = skip_gate
+        self.omega = float(omega)
+        # Auto-detect native `lm.skip` (trained via `looper --skip-only`) if no external skip_gate is passed.
+        self.skip_gate = skip_gate if skip_gate is not None else getattr(lm, "skip", None)
         self.skip_thr = skip_thr
         self.skip_thr_answer = skip_thr_answer
         self._device = device
@@ -167,6 +180,7 @@ class LooperBackend(ModelBackend):
         *,
         T: int | None = None,
         halt_thr: float | None = None,
+        omega: float | None = None,
         skip_thr: float | None = None,
         skip_thr_answer: float | None = None,
         extra_caches: int = 1,
@@ -184,6 +198,7 @@ class LooperBackend(ModelBackend):
                 "caches": caches,
                 "T": eff_T,
                 "halt_thr": self.halt_thr if halt_thr is None else halt_thr,
+                "omega": self.omega if omega is None else float(omega),
                 "skip_thr": self.skip_thr if skip_thr is None else skip_thr,
                 "skip_thr_answer": self.skip_thr_answer if skip_thr_answer is None else skip_thr_answer,
                 "injector": _NavInjector(),
@@ -203,6 +218,7 @@ class LooperBackend(ModelBackend):
         caches = st["caches"]
         T = st["T"]
         halt_thr = st["halt_thr"]
+        omega = st["omega"]
         skip_thr = st["skip_thr"] if in_think else (
             st["skip_thr_answer"] if st["skip_thr_answer"] is not None else st["skip_thr"]
         )
@@ -294,8 +310,12 @@ class LooperBackend(ModelBackend):
                 sn = (ms[-1][:, -1].float() - ms[0][:, -1].float()).norm(dim=-1) / ms[-1][:, -1].float().norm(dim=-1).clamp_min(1e-6)
                 step_norm = float(sn[0].item())
 
-            out = ms[early_exited_p] if early_exited_p is not None else ms[-1]
-            used_T = (early_exited_p + 1) if early_exited_p is not None else len(ms)
+            exit_p = early_exited_p if early_exited_p is not None else (len(ms) - 1)
+            out = ms[exit_p]
+            # Apply <think>-gated LoopCD readout nudge at the exact exit pass (never during prefill or post-</think>).
+            if omega and not prefill and in_think and exit_p >= 1:
+                out = loopcd(ms[exit_p], ms[exit_p - 1], omega)
+            used_T = exit_p + 1
             coda_lora = True
 
         m_last = out
