@@ -93,7 +93,9 @@ class _ScriptedBackend(ModelBackend):
             },
         )
 
-    def step(self, session: BackendSession, token_ids: torch.Tensor, *, is_prefill: bool = False):
+    def step(self, session: BackendSession, token_ids: torch.Tensor, *, is_prefill: bool = False, in_think: bool = True):
+        if not is_prefill:
+            session.state.setdefault("in_think_trace", []).append(bool(in_think))
         L = int(token_ids.shape[1])
         session.seq_len += L
         session.cur_pos += L

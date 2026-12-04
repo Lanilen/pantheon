@@ -121,6 +121,7 @@ class LooperBackend(ModelBackend):
         halt_thr: float | None = 0.92,
         skip_gate=None,
         skip_thr: float | None = None,
+        skip_thr_answer: float | None = None,
         device: str = "cuda",
     ):
         self.lm = lm
@@ -130,6 +131,7 @@ class LooperBackend(ModelBackend):
         self.halt_thr = halt_thr
         self.skip_gate = skip_gate
         self.skip_thr = skip_thr
+        self.skip_thr_answer = skip_thr_answer
         self._device = device
 
         self._d_model = int(lm.backbone.d_model)
@@ -166,6 +168,7 @@ class LooperBackend(ModelBackend):
         T: int | None = None,
         halt_thr: float | None = None,
         skip_thr: float | None = None,
+        skip_thr_answer: float | None = None,
         extra_caches: int = 1,
         **kwargs,
     ) -> BackendSession:
@@ -182,6 +185,7 @@ class LooperBackend(ModelBackend):
                 "T": eff_T,
                 "halt_thr": self.halt_thr if halt_thr is None else halt_thr,
                 "skip_thr": self.skip_thr if skip_thr is None else skip_thr,
+                "skip_thr_answer": self.skip_thr_answer if skip_thr_answer is None else skip_thr_answer,
                 "injector": _NavInjector(),
             },
         )
@@ -193,12 +197,15 @@ class LooperBackend(ModelBackend):
         token_ids: torch.Tensor,
         *,
         is_prefill: bool = False,
+        in_think: bool = True,
     ) -> tuple[torch.Tensor, StepTelemetry]:
         st = session.state
         caches = st["caches"]
         T = st["T"]
         halt_thr = st["halt_thr"]
-        skip_thr = st["skip_thr"]
+        skip_thr = st["skip_thr"] if in_think else (
+            st["skip_thr_answer"] if st["skip_thr_answer"] is not None else st["skip_thr"]
+        )
         inj: _NavInjector = st["injector"]
 
         ids = token_ids.to(self._device)

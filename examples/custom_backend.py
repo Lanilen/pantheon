@@ -62,7 +62,7 @@ class CustomModelBackend(ModelBackend):
         # Store your model's KV cache / recurrent state in `session.state`.
         return BackendSession(seq_len=0, cur_pos=-1, state={"history": []})
 
-    def step(self, session: BackendSession, token_ids: torch.Tensor, *, is_prefill: bool = False):
+    def step(self, session: BackendSession, token_ids: torch.Tensor, *, is_prefill: bool = False, in_think: bool = True):
         L = int(token_ids.shape[1])
         session.state["history"].extend(token_ids[0].tolist())
         session.seq_len += L

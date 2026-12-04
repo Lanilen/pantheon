@@ -210,7 +210,7 @@ def generate(
 
         # Advance backend by 1 token (`nxt`).
         logits, telem = backend.step(
-            session, torch.tensor([[nxt]], dtype=torch.long, device=dev), is_prefill=False
+            session, torch.tensor([[nxt]], dtype=torch.long, device=dev), is_prefill=False, in_think=in_think
         )
         peak_kv = max(peak_kv, session.seq_len)
         sum_used_T += telem.used_T
@@ -279,7 +279,7 @@ def generate(
                     gen_pieces.append(backend.decode_token(inj_tok))
                     total_steps += 1
                     logits, telem = backend.step(
-                        session, torch.tensor([[inj_tok]], dtype=torch.long, device=dev), is_prefill=False
+                        session, torch.tensor([[inj_tok]], dtype=torch.long, device=dev), is_prefill=False, in_think=False
                     )
                     peak_kv = max(peak_kv, session.seq_len)
                 in_think = False
@@ -474,15 +474,16 @@ class EffortPreset:
     done_threshold: float | None
     min_think_tokens: int
     skip_thr: float | None = None
+    skip_thr_answer: float | None = None
     pre_threshold: float = 0.72
     onset_threshold: float = 0.65
 
 
 EFFORT_PRESETS: dict[str, EffortPreset] = {
-    "off":    EffortPreset(done_threshold=None, min_think_tokens=96,  skip_thr=None),
-    "low":    EffortPreset(done_threshold=0.50, min_think_tokens=48,  skip_thr=0.65),
-    "medium": EffortPreset(done_threshold=0.90, min_think_tokens=96,  skip_thr=0.80),
-    "high":   EffortPreset(done_threshold=0.98, min_think_tokens=160, skip_thr=0.90),
+    "off":    EffortPreset(done_threshold=None, min_think_tokens=96,  skip_thr=None, skip_thr_answer=None),
+    "low":    EffortPreset(done_threshold=0.50, min_think_tokens=48,  skip_thr=0.65, skip_thr_answer=0.40),
+    "medium": EffortPreset(done_threshold=0.90, min_think_tokens=96,  skip_thr=0.85, skip_thr_answer=0.50),
+    "high":   EffortPreset(done_threshold=0.98, min_think_tokens=160, skip_thr=0.92, skip_thr_answer=0.60),
 }
 
 
@@ -580,8 +581,11 @@ class PantheonKit:
         bkw = dict(backend_kwargs or {})
         if not thinking:
             bkw.setdefault("T", 1)
-        elif preset.skip_thr is not None:
-            bkw.setdefault("skip_thr", preset.skip_thr)
+        else:
+            if preset.skip_thr is not None:
+                bkw.setdefault("skip_thr", preset.skip_thr)
+            if preset.skip_thr_answer is not None:
+                bkw.setdefault("skip_thr_answer", preset.skip_thr_answer)
 
         cfg = GenerationConfig(
             thinking=thinking,

@@ -157,6 +157,7 @@ class HFBackend(ModelBackend):
         token_ids: torch.Tensor,
         *,
         is_prefill: bool = False,
+        in_think: bool = True,
     ) -> tuple[torch.Tensor, StepTelemetry]:
         L = int(token_ids.shape[1])
         cache = session.state["cache"]

@@ -142,6 +142,7 @@ class ModelBackend(abc.ABC):
         token_ids: torch.Tensor,
         *,
         is_prefill: bool = False,
+        in_think: bool = True,
     ) -> tuple[torch.Tensor, StepTelemetry]:
         """Advance the model by `token_ids` of shape `(1, L)` and return `(logits [1, V], StepTelemetry)`."""
 
