@@ -299,6 +299,32 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(tuple(telem.anchor.shape), (1, 16))
         self.assertEqual(m.seen_kwargs["logits_to_keep"], 1)
 
+    def test_shared_gdn_single_committed_state_helpers(self):
+        from pantheon.backends.looper import commit_gdn_b1, restore_gdn_states, snapshot_gdn_states, sync_kv_only
+        from test_cache import _DummyCache, _DummyKVLayer, _DummyLinearLayer
+
+        c0 = _DummyCache([_DummyLinearLayer(2, 4), _DummyKVLayer(3)])
+        c1 = _DummyCache([_DummyLinearLayer(2, 4), _DummyKVLayer(2)])
+        c2 = _DummyCache([_DummyLinearLayer(2, 4), _DummyKVLayer(2)])
+
+        # Snapshot committed S_{t-1} from c0, mutate c0 during Pass 0, restore S_{t-1} into c1
+        s_prev = c0.layers[0].recurrent_states[0].clone()
+        snap = snapshot_gdn_states(c0, 0, 2)
+        c0.layers[0].recurrent_states[0].fill_(9.0)
+        restore_gdn_states(c1, snap, 0, 2)
+        self.assertTrue(torch.allclose(c1.layers[0].recurrent_states[0], s_prev))
+
+        # Pass 1 updates c1 and wins -> commit c1 into c0, sync KV only to c2 (leaving c2 GDN untouched)
+        c1.layers[0].recurrent_states[0].fill_(4.2)
+        c1.layers[1].keys = torch.cat([c1.layers[1].keys, torch.ones(1, 2, 1, 8)], dim=-2)
+        c1.layers[1].values = torch.cat([c1.layers[1].values, torch.ones(1, 2, 1, 8)], dim=-2)
+        c2_gdn_before = c2.layers[0].recurrent_states[0].clone()
+        commit_gdn_b1([c0, c1, c2], picked_p=1, core_start=0, core_end=2)
+        sync_kv_only([c0, c1, c2], src_idx=1, dst_start=2, core_start=0, core_end=2)
+        self.assertTrue(torch.allclose(c0.layers[0].recurrent_states[0], torch.full_like(s_prev, 4.2)))
+        self.assertEqual(c2.layers[1].keys.shape[-2], 3)
+        self.assertTrue(torch.allclose(c2.layers[0].recurrent_states[0], c2_gdn_before))
+
 
 if __name__ == "__main__":
     unittest.main()

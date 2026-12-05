@@ -39,6 +39,131 @@ def loopcd(m_last: torch.Tensor, m_ref: torch.Tensor, omega: float) -> torch.Ten
 
 
 @torch.no_grad()
+def _copy_state_dict_or_tensor(src, dst) -> None:
+    if isinstance(src, dict) and isinstance(dst, dict):
+        for k, v in src.items():
+            if v is None:
+                continue
+            if k in dst and dst[k] is not None:
+                dst[k].copy_(v)
+            else:
+                dst[k] = v.clone()
+    elif src is not None and dst is not None:
+        dst.copy_(src)
+
+
+@torch.no_grad()
+def snapshot_gdn_states(cache, core_start: int, core_end: int) -> dict[int, tuple]:
+    """Snapshot `(conv_states, recurrent_states)` for linear layers in `[core_start, core_end)`."""
+    snap: dict[int, tuple] = {}
+    layers = getattr(cache, "layers", None)
+    if layers is None:
+        return snap
+    for il in range(core_start, min(core_end, len(layers))):
+        ls = layers[il]
+        if not is_linear_layer(ls):
+            continue
+        cs = (
+            {k: (v.clone() if v is not None else None) for k, v in ls.conv_states.items()}
+            if isinstance(ls.conv_states, dict)
+            else (ls.conv_states.clone() if ls.conv_states is not None else None)
+        )
+        rs = (
+            {k: (v.clone() if v is not None else None) for k, v in ls.recurrent_states.items()}
+            if isinstance(ls.recurrent_states, dict)
+            else (ls.recurrent_states.clone() if ls.recurrent_states is not None else None)
+        )
+        snap[il] = (cs, rs)
+    return snap
+
+
+@torch.no_grad()
+def restore_gdn_states(cache, snap: dict[int, tuple], core_start: int, core_end: int) -> None:
+    """Restore snapshotted GDN `(conv_states, recurrent_states)` into `cache` in-place."""
+    layers = getattr(cache, "layers", None)
+    if layers is None:
+        return
+    for il, (cs, rs) in snap.items():
+        if il < core_start or il >= core_end or il >= len(layers):
+            continue
+        lp = layers[il]
+        if not is_linear_layer(lp):
+            continue
+        if isinstance(cs, dict) and isinstance(lp.conv_states, dict):
+            _copy_state_dict_or_tensor(cs, lp.conv_states)
+            _copy_state_dict_or_tensor(rs, lp.recurrent_states)
+            if hasattr(lp, "has_previous_state"):
+                for k, v in cs.items():
+                    if v is not None:
+                        lp.has_previous_state[k] = True
+                        if hasattr(lp, "is_conv_states_initialized"):
+                            lp.is_conv_states_initialized[k] = True
+            if hasattr(lp, "is_recurrent_states_initialized") and isinstance(rs, dict):
+                for k, v in rs.items():
+                    if v is not None:
+                        lp.is_recurrent_states_initialized[k] = True
+        else:
+            if cs is not None:
+                if lp.conv_states is not None:
+                    lp.conv_states.copy_(cs)
+                else:
+                    lp.conv_states = cs.clone()
+            if rs is not None:
+                if lp.recurrent_states is not None:
+                    lp.recurrent_states.copy_(rs)
+                else:
+                    lp.recurrent_states = rs.clone()
+
+
+@torch.no_grad()
+def commit_gdn_b1(caches: list, picked_p: int, core_start: int, core_end: int) -> None:
+    """Single Committed GDN State (`B=1`): commit winning pass `picked_p`'s GDN states into `caches[0]`."""
+    if picked_p == 0 or picked_p >= len(caches):
+        return
+    c0, cp = caches[0], caches[picked_p]
+    l0s = getattr(c0, "layers", None)
+    lps = getattr(cp, "layers", None)
+    if l0s is None or lps is None:
+        return
+    for il in range(core_start, min(core_end, len(l0s), len(lps))):
+        dst, src = l0s[il], lps[il]
+        if not (is_linear_layer(dst) and is_linear_layer(src)):
+            continue
+        _copy_state_dict_or_tensor(src.conv_states, dst.conv_states)
+        _copy_state_dict_or_tensor(src.recurrent_states, dst.recurrent_states)
+
+
+@torch.no_grad()
+def sync_kv_only(
+    caches: list,
+    src_idx: int,
+    dst_start: int,
+    core_start: int,
+    core_end: int,
+) -> None:
+    """Append `caches[src_idx]`'s newest KV slice to skipped pass caches (never touches GDN)."""
+    if dst_start >= len(caches) or src_idx >= len(caches):
+        return
+    csrc = caches[src_idx]
+    for p in range(dst_start, len(caches)):
+        cp = caches[p]
+        for il in range(core_start, core_end):
+            if il >= len(csrc.layers) or il >= len(cp.layers):
+                continue
+            ls = csrc.layers[il]
+            lp = cp.layers[il]
+            if is_kv_layer(ls) and ls.keys is not None and ls.keys.numel() > 0:
+                k_new = ls.keys[:, :, -1:, :]
+                v_new = ls.values[:, :, -1:, :]
+                if getattr(lp, "keys", None) is None or lp.keys.numel() == 0:
+                    lp.keys = k_new.clone()
+                    lp.values = v_new.clone()
+                else:
+                    lp.keys = torch.cat([lp.keys, k_new], dim=2)
+                    lp.values = torch.cat([lp.values, v_new], dim=2)
+
+
+@torch.no_grad()
 def sync_pass_caches(
     caches: list,
     src_idx: int,
@@ -250,11 +375,15 @@ class LooperBackend(ModelBackend):
             h = lm._layer(il, h, kw, cache=caches[0])
         anchor = h
 
+        nav_vec, nav_w = (None, 0.0) if prefill else inj.consume()
+        eff_T_preview = max(T, 2) if nav_vec is not None else T
+        shared_gdn = bool(getattr(lm.cfg, "shared_gdn", False)) and eff_T_preview >= 2
+        gdn_prev = snapshot_gdn_states(caches[0], cs, ce) if (shared_gdn and not prefill) else None
+
         for il in range(cs, ce):
             h = lm._layer(il, h, kw, cache=caches[0])
         m0 = h
 
-        nav_vec, nav_w = (None, 0.0) if prefill else inj.consume()
         halt_prob: float | None = None
         step_norm: float | None = None
         skip_prob: float | None = None
@@ -265,7 +394,11 @@ class LooperBackend(ModelBackend):
             sp = torch.sigmoid(self.skip_gate(m0[:, -1], anchor[:, -1]))
             skip_prob = float(sp[0].item())
             if skip_thr is not None and T > 1 and nav_vec is None and skip_prob >= skip_thr:
-                sync_pass_caches(caches, src_idx=0, dst_start=1, core_start=cs, core_end=ce)
+                if shared_gdn:
+                    # caches[0] already holds committed S_t^(0); only sync KV lengths!
+                    sync_kv_only(caches, src_idx=0, dst_start=1, core_start=cs, core_end=ce)
+                else:
+                    sync_pass_caches(caches, src_idx=0, dst_start=1, core_start=cs, core_end=ce)
                 skipped_t1 = True
 
         if (T <= 1 and nav_vec is None) or skipped_t1:
@@ -297,8 +430,10 @@ class LooperBackend(ModelBackend):
                 else:
                     start = prev
 
-                x = lm.entry(start, anchor, pi, ri)
                 pass_cache = caches[p] if p < len(caches) else None
+                if shared_gdn and not prefill and gdn_prev is not None and pass_cache is not None:
+                    restore_gdn_states(pass_cache, gdn_prev, cs, ce)
+                x = lm.entry(start, anchor, pi, ri)
                 for k, il in enumerate(range(cs, ce)):
                     x = lm.mixers[k](x, start, pi, ri)
                     x = lm._layer(il, x, kw, pi=pi, ri=ri, cache=pass_cache)
@@ -311,7 +446,11 @@ class LooperBackend(ModelBackend):
                 if use_halt and ids.shape[0] == 1 and p < eff_T - 1:
                     hp_p = float(torch.sigmoid(lm.halt(ms[p], ms[p - 1], pi))[0, -1].item())
                     if hp_p >= halt_thr:
-                        sync_pass_caches(caches, src_idx=p, dst_start=p + 1, core_start=cs, core_end=ce)
+                        if shared_gdn:
+                            commit_gdn_b1(caches, p, cs, ce)
+                            sync_kv_only(caches, src_idx=p, dst_start=p + 1, core_start=cs, core_end=ce)
+                        else:
+                            sync_pass_caches(caches, src_idx=p, dst_start=p + 1, core_start=cs, core_end=ce)
                         early_exited_p = p
                         break
 
@@ -320,6 +459,8 @@ class LooperBackend(ModelBackend):
                 step_norm = float(sn[0].item())
 
             exit_p = early_exited_p if early_exited_p is not None else (len(ms) - 1)
+            if shared_gdn and early_exited_p is None:
+                commit_gdn_b1(caches, exit_p, cs, ce)
             out = ms[exit_p]
             # Apply <think>-gated LoopCD readout nudge at the exact exit pass (never during prefill or post-</think>).
             if omega and not prefill and in_think and exit_p >= 1:
