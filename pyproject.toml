@@ -7,6 +7,7 @@ name = "pantheon-sup"
 version = "0.1.0"
 description = "Lightweight online metacognitive supervision (Olympus + Dodekatheon MoE + thinking-effort control) for reasoning LLMs"
 readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.2",

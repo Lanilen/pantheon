@@ -193,3 +193,9 @@ pantheon/
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+---
+
+## License
+
+Code in this repository is licensed under the [MIT License](LICENSE). Pretrained supervision bundles released alongside specific base models follow the corresponding model license (e.g. Apache-2.0 for Qwen3.5 derivatives).
