@@ -70,6 +70,11 @@ class Expert(nn.Module):
         self.gru = nn.GRU(cfg.hidden, cfg.hidden, batch_first=True) if cfg.use_gru else None
         self.head_pull = nn.Linear(cfg.hidden, 1)
         self.head_depth = nn.Linear(cfg.hidden, cfg.max_depth_classes)
+        # Default untrained `head_depth` deterministically to depth_back=0 (nearest thought boundary)
+        nn.init.zeros_(self.head_depth.weight)
+        nn.init.zeros_(self.head_depth.bias)
+        if cfg.max_depth_classes > 0:
+            self.head_depth.bias.data[0] = 1.0
 
     def n_params(self) -> int:
         return sum(p.numel() for p in self.parameters())
@@ -326,6 +331,7 @@ class PantheonSupervisor:
         device: str = "cuda",
         forced_expert: str | None = None,
         label: str = "pantheon",
+        use_depth_head: bool = False,
     ):
         self.model = model.to(device).eval()
         self.threshold = float(threshold)
@@ -333,6 +339,7 @@ class PantheonSupervisor:
         self.device = device
         self.forced_expert = forced_expert
         self.label = label
+        self.use_depth_head = bool(use_depth_head)
         self._prompt_anchor: torch.Tensor | None = None
         self._gru_state = None
         self._streak = 0
@@ -385,7 +392,7 @@ class PantheonSupervisor:
             pl, dl, self._gru_state = self.model(h_t, h0, sf_cache, sc, self._gru_state)
 
         prob = float(torch.sigmoid(pl[0]).item())
-        depth_back = int(dl[0].argmax(-1).item())
+        depth_back = int(dl[0].argmax(-1).item()) if self.use_depth_head else 0
         if prob >= self.threshold:
             self._streak += 1
         else:
