@@ -15,8 +15,8 @@ Architecture overview:
       Stateful online wrapper tracking GRU state and consecutive-trigger streaks for use inside
       `pantheon.engine.generate()`.
 
-Checkpoint format is 100% compatible with bundles trained by `bicameral` (`olympus.safetensors`,
-`expert_<name>.safetensors`, `router.safetensors`, `bundle.json`, and `athena_done_*.safetensors`).
+Bundle format stores `olympus.safetensors`, `expert_<name>.safetensors`, `router.safetensors`,
+`bundle.json`, and optional `convergence.safetensors` / `athena_done*.safetensors`.
 """
 from __future__ import annotations
 
@@ -287,7 +287,7 @@ class PantheonMoE(nn.Module):
 
     @classmethod
     def load_bundle(cls, bundle_dir: str | Path, device: str = "cpu") -> "PantheonMoE":
-        """Load a saved Olympus + Dodekatheon bundle (including legacy `bicameral` bundles)."""
+        """Load a saved Olympus + Dodekatheon safetensors bundle directory."""
         from safetensors.torch import load_file
 
         sub = Path(bundle_dir)

@@ -88,7 +88,8 @@ class TestCacheAndGates(unittest.TestCase):
         self.assertTrue(torch.allclose(orig_norms, new_norms, atol=1e-4))
 
         with tempfile.TemporaryDirectory() as td:
-            p = str(Path(td) / "gates.safetensors")
+            # Verify Path with dots in parent directory round-trips cleanly
+            p = Path(td) / "v0.1.test" / "gates.safetensors"
             gates.save(p)
             gates2 = GDNHeadGates.load(p, device="cpu")
             self.assertTrue(torch.allclose(gates.alphas(), gates2.alphas(), atol=1e-6))

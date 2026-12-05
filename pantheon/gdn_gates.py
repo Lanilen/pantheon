@@ -4,12 +4,13 @@ Stores one scalar sigmoid gate `alpha_{l,h} in (0, 1)` per linear-attention head
   - `alpha -> 0`: hard-rewind head back to thought boundary `t0` (syntax/positional heads)
   - `alpha -> 1`: carry forward from realization `t2` (semantic working-memory heads)
 
-Compatible with checkpoints saved by `bicameral.gdn_gates.GDNHeadGates`.
+Saved in safetensors + sidecar JSON metadata format.
 """
 from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import torch
 import torch.nn as nn
@@ -34,20 +35,23 @@ class GDNHeadGates(nn.Module):
         a = self.alphas().detach()
         return {il: a[i] for i, il in enumerate(self.gdn_layer_indices)}
 
-    def save(self, path: str) -> None:
+    def save(self, path: str | Path) -> None:
         from safetensors.torch import save_file
 
-        save_file({"alpha_logits": self.alpha_logits.detach().cpu()}, path)
-        with open(path.rsplit(".", 1)[0] + ".json", "w") as f:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        save_file({"alpha_logits": self.alpha_logits.detach().cpu()}, str(p))
+        with open(p.with_suffix(".json"), "w") as f:
             json.dump({"gdn_layer_indices": self.gdn_layer_indices, "n_heads": self.n_heads}, f, indent=2)
 
     @classmethod
-    def load(cls, path: str, device: str = "cpu") -> "GDNHeadGates":
+    def load(cls, path: str | Path, device: str = "cpu") -> "GDNHeadGates":
         from safetensors.torch import load_file
 
-        with open(path.rsplit(".", 1)[0] + ".json") as f:
+        p = Path(path)
+        with open(p.with_suffix(".json")) as f:
             meta = json.load(f)
         m = cls(meta["gdn_layer_indices"], meta["n_heads"]).to(device)
-        m.load_state_dict(load_file(path, device=str(device)))
+        m.load_state_dict(load_file(str(p), device=str(device)))
         m.eval()
         return m

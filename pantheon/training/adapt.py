@@ -1,7 +1,7 @@
-"""Fast 2.2% head/norm + router portability recalibration for moving an existing Pantheon bundle
+"""Fast ~2-3.5% head/norm + router portability recalibration for moving an existing Pantheon bundle
 onto a newly fine-tuned or quantized checkpoint of the same model family.
 
-Freezes the projection & GRU trunks (~97.8% of params) and updates only:
+Freezes the projection & GRU trunks (~96.5-97.8% of params) and updates only:
   - Input norms (`norm_h`, `norm_dh`, `norm_gdn`, `norm_sc`)
   - Output heads (`head_pull`, `head_depth`)
   - Prompt router (`router_norm`, `router`)
@@ -48,6 +48,10 @@ def recalibrate_bundle(
 
     names = [n for n in pan.expert_names if n in domain_traces and domain_traces[n]]
     all_tr = [t for n in names for t in domain_traces[n]]
+    if not all_tr:
+        raise ValueError(
+            f"No matching non-empty traces found in `domain_traces` for experts {pan.expert_names}."
+        )
 
     # 1. Re-fit the prompt router first so routing matches the new checkpoint's prelude space.
     train_prompt_router(

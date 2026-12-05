@@ -118,7 +118,7 @@ class MyModelBackend(ModelBackend):
     def stop_token_id(self) -> int: ...
 
     def new_session(self, **kwargs) -> BackendSession: ...
-    def step(self, session, token_ids, *, is_prefill=False) -> tuple[torch.Tensor, StepTelemetry]: ...
+    def step(self, session, token_ids, *, is_prefill=False, in_think=True) -> tuple[torch.Tensor, StepTelemetry]: ...
     def snapshot(self, session, store_device="cpu"): ...
     def restore(self, session, snap_t0, *, snap_t2=None, snap_t1=None, carry=None, nav_vec=None) -> dict: ...
 ```
@@ -149,9 +149,9 @@ domain_traces = {
 summary = train_pantheon_bundle(domain_traces, out_dir="./my_pantheon_bundle", device="cuda")
 ```
 
-### 2. Fast 2.2% Recalibration Across Checkpoints
+### 2. Fast ~2–3.5% Recalibration Across Checkpoints
 
-When fine-tuning or quantizing a model that already has a Pantheon bundle, freeze the projection/GRU trunks (~97.8% of parameters) and recalibrate only norms, heads, and the router in seconds:
+When fine-tuning or quantizing a model that already has a Pantheon bundle, freeze the projection/GRU trunks (~96.5–97.8% of parameters) and recalibrate only norms, heads, and the router in seconds:
 
 ```python
 from pantheon import PantheonMoE

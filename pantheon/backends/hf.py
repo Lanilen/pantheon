@@ -13,6 +13,7 @@ How it hooks into any HF causal LM without modifying model code:
 """
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 import torch
@@ -57,10 +58,14 @@ def _extract_text_config(model):
     return cfg
 
 
-def _count_linear_layers_from_config(cfg) -> int:
+def _count_linear_layers(cfg, layers=None) -> int:
     layer_types = getattr(cfg, "layer_types", None)
     if layer_types:
         return sum(1 for t in layer_types if "linear" in str(t).lower() or "mamba" in str(t).lower())
+    if layers is not None:
+        found = sum(1 for l in layers if hasattr(l, "linear_attn") or hasattr(l, "mamba"))
+        if found > 0:
+            return found
     return 0
 
 
@@ -93,8 +98,12 @@ class HFBackend(ModelBackend):
         self._d_model = int(getattr(text_cfg, "hidden_size", getattr(text_cfg, "d_model", 0)))
         if self._d_model <= 0:
             raise ValueError("Could not infer `d_model` from model.config; check model config.")
-        self._n_linear = _count_linear_layers_from_config(text_cfg)
+        self._n_linear = _count_linear_layers(text_cfg, self._layers)
         self._device = device or str(next(model.parameters()).device)
+
+        fwd_params = inspect.signature(model.forward).parameters
+        self._cache_kwarg = "cache" if "cache" in fwd_params else "past_key_values"
+        self._supports_logits_to_keep = "logits_to_keep" in fwd_params
 
         auto_stop, auto_think_end = resolve_special_token_ids(tokenizer)
         self._stop_id = int(stop_token_id) if stop_token_id is not None else auto_stop
@@ -114,7 +123,10 @@ class HFBackend(ModelBackend):
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         tok = AutoTokenizer.from_pretrained(model_name_or_path)
-        model = AutoModelForCausalLM.from_pretrained(model_name_or_path, dtype=dtype, **hf_kwargs).to(device)
+        try:
+            model = AutoModelForCausalLM.from_pretrained(model_name_or_path, dtype=dtype, **hf_kwargs).to(device)
+        except TypeError:
+            model = AutoModelForCausalLM.from_pretrained(model_name_or_path, torch_dtype=dtype, **hf_kwargs).to(device)
         return cls(model, tok, anchor_layer=anchor_layer, monitor_layer=monitor_layer, device=device)
 
     @property
@@ -177,15 +189,18 @@ class HFBackend(ModelBackend):
 
         h_anchor = self._layers[self.anchor_layer].register_forward_hook(_make_hook("anchor"))
         h_monitor = self._layers[self.monitor_layer].register_forward_hook(_make_hook("hidden"))
+        fwd_kw: dict[str, Any] = {
+            "input_ids": token_ids,
+            "attention_mask": attn_mask,
+            "position_ids": pos_ids,
+            self._cache_kwarg: cache,
+            "use_cache": True,
+            "return_dict": True,
+        }
+        if self._supports_logits_to_keep:
+            fwd_kw["logits_to_keep"] = 1
         try:
-            out = self.model(
-                input_ids=token_ids,
-                attention_mask=attn_mask,
-                position_ids=pos_ids,
-                past_key_values=cache,
-                use_cache=True,
-                return_dict=True,
-            )
+            out = self.model(**fwd_kw)
         finally:
             h_anchor.remove()
             h_monitor.remove()
@@ -221,7 +236,7 @@ class HFBackend(ModelBackend):
         nav_vec: torch.Tensor | None = None,
     ) -> dict[str, float]:
         cache = session.state["cache"]
-        if carry is None or carry.kind in ("none", "hard") or snap_t2 is None:
+        if carry is None or carry.kind in ("none", "hard", "workspace_entry") or snap_t2 is None:
             restore_cache(cache, snap_t0)
             stats = {"mode": 0.0}
         else:

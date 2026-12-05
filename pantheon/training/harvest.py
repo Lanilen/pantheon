@@ -91,7 +91,10 @@ def harvest_traces(
                 break
 
             logits, telem = backend.step(
-                session, torch.tensor([[nxt]], dtype=torch.long, device=dev), is_prefill=False
+                session,
+                torch.tensor([[nxt]], dtype=torch.long, device=dev),
+                is_prefill=False,
+                in_think=(think_close_idx is None),
             )
             sum_used_T += telem.used_T
 

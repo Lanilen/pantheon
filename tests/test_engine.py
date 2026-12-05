@@ -232,6 +232,73 @@ class TestEngine(unittest.TestCase):
         # Penalizing token 0 by 1.5 drops it below token 1 (0.5 < 1.5)
         self.assertEqual(_sample_one(logits, 0.0, 0.95, 20, gen, presence_penalty=1.5, seen_ids={0}), 1)
 
+    def test_looper_backend_hidden_size_and_backbone_layer_types(self):
+        from types import SimpleNamespace
+        from pantheon.backends.looper import LooperBackend
+
+        class _MockTok:
+            eos_token_id = 0
+            def convert_tokens_to_ids(self, s):
+                return 1 if s == "</think>" else -1
+
+        class _MockLM:
+            def __init__(self):
+                self.backbone = SimpleNamespace(
+                    hidden_size=128,
+                    layer_types=["linear_attention", "linear_attention", "full_attention"],
+                )
+                self.base = SimpleNamespace(config=SimpleNamespace(hidden_size=128))
+                self.skip = None
+            def eval(self):
+                return self
+
+        be = LooperBackend(_MockLM(), _MockTok(), T=4, halt_thr=0.92, omega=0.0, device="cpu")
+        self.assertEqual(be.d_model, 128)
+        self.assertEqual(be.state_feature_dim, 8)  # 2 linear layers * 4 features
+
+    def test_hf_backend_kwargs_and_linear_layer_detection(self):
+        from types import SimpleNamespace
+        from pantheon.backends.hf import HFBackend
+
+        class _DummyBlock(torch.nn.Module):
+            def __init__(self, linear: bool):
+                super().__init__()
+                self.fc = torch.nn.Linear(16, 16)
+                if linear:
+                    self.linear_attn = torch.nn.Identity()
+            def forward(self, x):
+                return self.fc(x)
+
+        class _DummyHF(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16)
+                self.model = SimpleNamespace(
+                    layers=torch.nn.ModuleList([_DummyBlock(True), _DummyBlock(False), _DummyBlock(True)])
+                )
+                self.seen_kwargs = None
+            def forward(self, input_ids, attention_mask=None, position_ids=None, cache=None, use_cache=True, logits_to_keep=0, return_dict=True):
+                self.seen_kwargs = {"cache": cache, "logits_to_keep": logits_to_keep}
+                h = torch.zeros((1, input_ids.shape[1], 16))
+                for layer in self.model.layers:
+                    h = layer(h)
+                return SimpleNamespace(logits=torch.zeros((1, 1, 8)), past_key_values=cache)
+
+        class _MockTok:
+            eos_token_id = 0
+            def convert_tokens_to_ids(self, s):
+                return -1
+
+        m = _DummyHF()
+        be = HFBackend(m, _MockTok(), device="cpu")
+        self.assertEqual(be.d_model, 16)
+        self.assertEqual(be.state_feature_dim, 8)
+        sess = BackendSession(seq_len=0, cur_pos=-1, state={"cache": SimpleNamespace()})
+        logits, telem = be.step(sess, torch.tensor([[1, 2, 3]]), is_prefill=True)
+        self.assertEqual(tuple(logits.shape), (1, 8))
+        self.assertEqual(tuple(telem.anchor.shape), (1, 16))
+        self.assertEqual(m.seen_kwargs["logits_to_keep"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,8 @@ def auroc(scores: torch.Tensor, labels: torch.Tensor) -> float:
     fps = torch.cumsum(1.0 - y, dim=0)
     tpr = torch.cat([torch.zeros(1), tps / n_pos])
     fpr = torch.cat([torch.zeros(1), fps / n_neg])
-    return float(torch.trapz(tpr, fpr).item())
+    trap = getattr(torch, "trapezoid", torch.trapz)
+    return float(trap(tpr, fpr).item())
 
 
 def recall_at_fpr(scores: torch.Tensor, labels: torch.Tensor, max_fpr: float = 0.05) -> tuple[float, float]:

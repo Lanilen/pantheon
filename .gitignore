@@ -7,6 +7,5 @@ build/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-*.pt
-*.safetensors
-.env
+.venv/
+.DS_Store

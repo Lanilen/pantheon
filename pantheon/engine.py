@@ -149,7 +149,10 @@ def generate(
         snap_before_last = backend.snapshot(session, store_device=cfg.snap_device)
         last_tok_id = prompt_ids[-1]
         logits, telem = backend.step(
-            session, torch.tensor([[last_tok_id]], dtype=torch.long, device=dev), is_prefill=False
+            session,
+            torch.tensor([[last_tok_id]], dtype=torch.long, device=dev),
+            is_prefill=False,
+            in_think=bool(cfg.thinking),
         )
         abs_len_0 = prompt_len - 1
     else:
@@ -214,257 +217,185 @@ def generate(
 
     finish = "length"
 
-    while total_steps < cfg.max_new and len(gen_ids) < cfg.max_new:
-        seen = set(gen_ids) if cfg.presence_penalty > 0.0 else None
-        nxt = _sample_one(
-            logits, cfg.temp, cfg.top_p, cfg.top_k, gen,
-            presence_penalty=cfg.presence_penalty, seen_ids=seen,
-        )
-        gen_ids.append(nxt)
-        piece = backend.decode_token(nxt)
-        gen_pieces.append(piece)
-        total_steps += 1
-
-        if nxt == stop_id:
-            finish = "stop"
-            break
-        if think_end_id is not None and nxt == think_end_id:
-            in_think = False
-
-        snap_before_nxt = None
-        prev_text = "".join(gen_pieces[:-1])
-        b_reason = classify_boundary(prev_text, piece)
-        if b_reason is None and cfg.pin_entropy_thr is not None and telem.entropy >= cfg.pin_entropy_thr:
-            b_reason = "uncertainty_fork"
-        if b_reason is not None and stack.can_push(len(gen_ids)):
-            snap_before_nxt = backend.snapshot(session, store_device=cfg.snap_device)
-
-        # Advance backend by 1 token (`nxt`).
-        logits, telem = backend.step(
-            session, torch.tensor([[nxt]], dtype=torch.long, device=dev), is_prefill=False, in_think=in_think
-        )
-        peak_kv = max(peak_kv, session.seq_len)
-        sum_used_T += telem.used_T
-        if cfg.backend_kwargs.get("T", 1) > 1 and telem.used_T == 1:
-            n_t1_skips += 1
-
-        if snap_before_nxt is not None and not crystal_active:
-            cp = stack.push(
-                gen_idx=len(gen_ids),
-                abs_seq_len=session.seq_len - 1,
-                snapshot=snap_before_nxt,
-                hidden_anchor=telem.hidden[0].cpu(),
-                text_prefix_tail="".join(gen_pieces),
-                boundary_reason=b_reason,
+    try:
+        while total_steps < cfg.max_new and len(gen_ids) < cfg.max_new:
+            seen = set(gen_ids) if cfg.presence_penalty > 0.0 else None
+            nxt = _sample_one(
+                logits, cfg.temp, cfg.top_p, cfg.top_k, gen,
+                presence_penalty=cfg.presence_penalty, seen_ids=seen,
             )
-            if cp is not None:
-                cp.rewind_count = pos_rewind_counts.get(cp.gen_idx, 0)
-                checkpoint_reentry_tok[cp.unit_id] = nxt
+            gen_ids.append(nxt)
+            piece = backend.decode_token(nxt)
+            gen_pieces.append(piece)
+            total_steps += 1
 
-        latest_cp = stack.latest
-        ref_t0 = latest_cp.snapshot if latest_cp is not None else None
-        state_feat, prev_state = backend.extract_state_features(session, ref_t0, prev_state)
+            if nxt == stop_id:
+                finish = "stop"
+                break
+            if think_end_id is not None and nxt == think_end_id:
+                in_think = False
 
-        # Keep optional `confirm_supervisor` synchronized every step so its GRU stays warm.
-        confirm_pulled_now = False
-        if confirm_supervisor is not None:
-            toks_since_c = len(gen_ids) - (latest_cp.gen_idx if latest_cp is not None else 0)
-            h_t0_c = latest_cp.hidden_anchor if latest_cp is not None else None
-            confirm_pulled_now, _, _, _ = confirm_supervisor.step(
-                text_so_far="".join(gen_pieces),
-                new_piece=piece,
-                telem=telem,
-                state_feat=state_feat,
-                h_t0=h_t0_c,
-                tokens_since_t0=toks_since_c,
+            snap_before_nxt = None
+            prev_text = "".join(gen_pieces[:-1])
+            b_reason = classify_boundary(prev_text, piece)
+            if b_reason is None and cfg.pin_entropy_thr is not None and telem.entropy >= cfg.pin_entropy_thr:
+                b_reason = "uncertainty_fork"
+            if b_reason is not None and stack.can_push(len(gen_ids)):
+                snap_before_nxt = backend.snapshot(session, store_device=cfg.snap_device)
+
+            # Advance backend by 1 token (`nxt`).
+            logits, telem = backend.step(
+                session, torch.tensor([[nxt]], dtype=torch.long, device=dev), is_prefill=False, in_think=in_think
             )
+            peak_kv = max(peak_kv, session.seq_len)
+            sum_used_T += telem.used_T
+            if cfg.backend_kwargs.get("T", 1) > 1 and telem.used_T == 1:
+                n_t1_skips += 1
 
-        if cooldown > 0:
-            cooldown -= 1
+            if snap_before_nxt is not None and not crystal_active:
+                cp = stack.push(
+                    gen_idx=len(gen_ids),
+                    abs_seq_len=session.seq_len - 1,
+                    snapshot=snap_before_nxt,
+                    hidden_anchor=telem.hidden[0].cpu(),
+                    text_prefix_tail="".join(gen_pieces),
+                    boundary_reason=b_reason,
+                )
+                if cp is not None:
+                    cp.rewind_count = pos_rewind_counts.get(cp.gen_idx, 0)
+                    checkpoint_reentry_tok[cp.unit_id] = nxt
 
-        # Continuous thinking-effort knob: close `</think>` cleanly at a line/paragraph break.
-        if (
-            close_think_supervisor is not None
-            and in_think
-            and not crystal_active
-            and think_end_id is not None
-            and len(gen_ids) >= cfg.min_think_tokens
-        ):
-            if not close_think_armed:
-                toks_since_d = len(gen_ids) - (latest_cp.gen_idx if latest_cp is not None else 0)
-                h_t0_d = latest_cp.hidden_anchor if latest_cp is not None else None
-                should_close, _, _, _ = close_think_supervisor.step(
+            latest_cp = stack.latest
+            ref_t0 = latest_cp.snapshot if latest_cp is not None else None
+            state_feat, prev_state = backend.extract_state_features(session, ref_t0, prev_state)
+
+            # Keep optional `confirm_supervisor` synchronized every step so its GRU stays warm.
+            confirm_pulled_now = False
+            if confirm_supervisor is not None:
+                toks_since_c = len(gen_ids) - (latest_cp.gen_idx if latest_cp is not None else 0)
+                h_t0_c = latest_cp.hidden_anchor if latest_cp is not None else None
+                confirm_pulled_now, _, _, _ = confirm_supervisor.step(
                     text_so_far="".join(gen_pieces),
                     new_piece=piece,
                     telem=telem,
                     state_feat=state_feat,
-                    h_t0=h_t0_d,
-                    tokens_since_t0=toks_since_d,
+                    h_t0=h_t0_c,
+                    tokens_since_t0=toks_since_c,
                 )
-                if should_close:
-                    close_think_armed = True
-            if close_think_armed and b_reason in ("newline", "paragraph"):
-                nl2 = backend.encode_text("\n\n") or backend.encode_text("\n")
-                for inj_tok in [think_end_id, *nl2]:
-                    gen_ids.append(inj_tok)
-                    gen_pieces.append(backend.decode_token(inj_tok))
-                    total_steps += 1
-                    logits, telem = backend.step(
-                        session, torch.tensor([[inj_tok]], dtype=torch.long, device=dev), is_prefill=False, in_think=False
+
+            if cooldown > 0:
+                cooldown -= 1
+
+            # Continuous thinking-effort knob: close `</think>` cleanly at a line/paragraph break.
+            if (
+                close_think_supervisor is not None
+                and in_think
+                and not crystal_active
+                and think_end_id is not None
+                and len(gen_ids) >= cfg.min_think_tokens
+            ):
+                if not close_think_armed:
+                    toks_since_d = len(gen_ids) - (latest_cp.gen_idx if latest_cp is not None else 0)
+                    h_t0_d = latest_cp.hidden_anchor if latest_cp is not None else None
+                    should_close, _, _, _ = close_think_supervisor.step(
+                        text_so_far="".join(gen_pieces),
+                        new_piece=piece,
+                        telem=telem,
+                        state_feat=state_feat,
+                        h_t0=h_t0_d,
+                        tokens_since_t0=toks_since_d,
                     )
-                    peak_kv = max(peak_kv, session.seq_len)
-                in_think = False
-                close_think_armed = False
-                closed_by_supervisor = True
-                continue
+                    if should_close:
+                        close_think_armed = True
+                if close_think_armed and b_reason in ("newline", "paragraph"):
+                    nl2 = backend.encode_text("\n\n") or backend.encode_text("\n")
+                    for inj_tok in [think_end_id, *nl2]:
+                        if total_steps >= cfg.max_new or len(gen_ids) >= cfg.max_new:
+                            break
+                        gen_ids.append(inj_tok)
+                        gen_pieces.append(backend.decode_token(inj_tok))
+                        total_steps += 1
+                        logits, telem = backend.step(
+                            session, torch.tensor([[inj_tok]], dtype=torch.long, device=dev), is_prefill=False, in_think=False
+                        )
+                        peak_kv = max(peak_kv, session.seq_len)
+                        sum_used_T += telem.used_T
+                    in_think = False
+                    close_think_armed = False
+                    closed_by_supervisor = True
+                    continue
 
-        # Handle active t2 crystallization window.
-        if crystal_active:
-            crystal_h_buf.append(telem.hidden[0].detach().clone())
-            c_len = len(gen_ids) - crystal_t1_idx
-            real_so_far = "".join(gen_pieces[crystal_t1_idx:])
-            if cfg.require_confirm and not crystal_confirmed:
-                if detect_strict_contradiction(real_so_far, lookback_chars=len(real_so_far) + 16) is not None:
-                    crystal_confirmed = True
-                elif (
-                    confirm_supervisor is not None
-                    and confirm_pulled_now
-                    and detect_lexical_backtrack(real_so_far, lookback_chars=len(real_so_far) + 16) is not None
-                ):
-                    crystal_confirmed = True
-
-            substantive_ok = (not cfg.require_substantive) or has_substantive_realization(real_so_far)
-            hit_boundary = c_len >= cfg.min_crystal_tokens and b_reason in ("sentence", "newline", "paragraph")
-            c_end = (
-                hit_boundary and (substantive_ok or (cfg.require_confirm and not crystal_confirmed and c_len >= 24))
-            ) or (c_len >= cfg.max_crystal_tokens)
-            if c_end:
-                crystal_active = False
+            # Handle active t2 crystallization window.
+            if crystal_active:
+                crystal_h_buf.append(telem.hidden[0].detach().clone())
+                c_len = len(gen_ids) - crystal_t1_idx
+                real_so_far = "".join(gen_pieces[crystal_t1_idx:])
                 if cfg.require_confirm and not crystal_confirmed:
-                    cooldown = cfg.cooldown_tokens
-                    continue
-                if cfg.require_substantive and not has_substantive_realization(real_so_far):
-                    cooldown = cfg.cooldown_tokens
-                    continue
-                target = stack.select_rewind_target(
-                    current_gen_idx=crystal_t1_idx,
-                    min_rewind_tokens=cfg.min_rewind_tokens,
-                    depth_back=crystal_depth,
-                    max_rewinds_per_unit=cfg.max_rewinds_per_unit,
-                )
-                if target is not None and carry is not None and len(rewinds) < eff_max_rewinds:
-                    pruned_txt = "".join(gen_pieces[target.gen_idx : crystal_t1_idx])
-                    fp = (target.gen_idx, " ".join(pruned_txt.split())[:160])
-                    if fp in pruned_fingerprints:
+                    if detect_strict_contradiction(real_so_far, lookback_chars=len(real_so_far) + 16) is not None:
+                        crystal_confirmed = True
+                    elif (
+                        confirm_supervisor is not None
+                        and confirm_pulled_now
+                        and detect_lexical_backtrack(real_so_far, lookback_chars=len(real_so_far) + 16) is not None
+                    ):
+                        crystal_confirmed = True
+
+                substantive_ok = (not cfg.require_substantive) or has_substantive_realization(real_so_far)
+                hit_boundary = c_len >= cfg.min_crystal_tokens and b_reason in ("sentence", "newline", "paragraph")
+                c_end = (
+                    hit_boundary and (substantive_ok or (cfg.require_confirm and not crystal_confirmed and c_len >= 24))
+                ) or (c_len >= cfg.max_crystal_tokens)
+                if c_end:
+                    crystal_active = False
+                    if cfg.require_confirm and not crystal_confirmed:
                         cooldown = cfg.cooldown_tokens
                         continue
-                    pruned_fingerprints.add(fp)
-                    snap_t2 = backend.snapshot(session, store_device=cfg.snap_device)
-                    if carry.nav_source == "mean":
-                        nav_vec = torch.stack(crystal_h_buf).mean(dim=0)
-                    elif carry.nav_source == "delta" and crystal_h_t1 is not None:
-                        nav_vec = telem.hidden[0].detach() - crystal_h_t1.to(telem.hidden.device)
-                    else:
-                        nav_vec = telem.hidden[0].detach()
-                    c_stats = backend.restore(
-                        session,
-                        target.snapshot,
-                        snap_t2=snap_t2,
-                        snap_t1=crystal_snap_t1,
-                        carry=carry,
-                        nav_vec=nav_vec,
-                    )
-                    target.rewind_count += 1
-                    pos_rewind_counts[target.gen_idx] = target.rewind_count
-                    stack.truncate_after(target.gen_idx)
-                    gen_ids = gen_ids[: target.gen_idx]
-                    gen_pieces = gen_pieces[: target.gen_idx]
-                    for sup in (supervisor, confirm_supervisor):
-                        if sup is not None and hasattr(sup, "on_rewind"):
-                            sup.on_rewind()
-                    re_tok = checkpoint_reentry_tok[target.unit_id]
-                    logits, telem = backend.step(
-                        session, torch.tensor([[re_tok]], dtype=torch.long, device=dev), is_prefill=False
-                    )
-                    prev_state = None
-                    cooldown = cfg.cooldown_tokens
-                    rewinds.append(
-                        RewindEvent(
-                            rewind_idx=len(rewinds),
-                            target_unit_id=target.unit_id,
-                            t0_gen_idx=target.gen_idx,
-                            t1_gen_idx=crystal_t1_idx,
-                            t2_gen_idx=crystal_t1_idx + c_len,
-                            reason=crystal_reason,
-                            score=crystal_score,
-                            pruned_text=pruned_txt,
-                            realization_text=real_so_far,
-                            carry_stats=c_stats,
-                        )
-                    )
-            continue
-
-        # Query primary backtrack supervisor.
-        can_supervise = (
-            supervisor is not None
-            and carry is not None
-            and cooldown == 0
-            and len(rewinds) < eff_max_rewinds
-            and (in_think or cfg.allow_rewind_outside_think)
-        )
-        if can_supervise:
-            text_now = "".join(gen_pieces)
-            toks_since = len(gen_ids) - (latest_cp.gen_idx if latest_cp is not None else 0)
-            h_t0 = latest_cp.hidden_anchor if latest_cp is not None else None
-            pull, score, depth_back, reason = supervisor.step(
-                text_so_far=text_now,
-                new_piece=piece,
-                telem=telem,
-                state_feat=state_feat,
-                h_t0=h_t0,
-                tokens_since_t0=toks_since,
-            )
-            if pull:
-                if carry.timing == "t2":
-                    crystal_active = True
-                    crystal_confirmed = False
-                    crystal_t1_idx = len(gen_ids)
-                    crystal_snap_t1 = backend.snapshot(session, store_device=cfg.snap_device)
-                    crystal_h_t1 = telem.hidden[0].detach().cpu()
-                    crystal_h_buf = [telem.hidden[0].detach().clone()]
-                    crystal_reason = reason
-                    crystal_score = score
-                    crystal_depth = depth_back
-                else:
+                    if cfg.require_substantive and not has_substantive_realization(real_so_far):
+                        cooldown = cfg.cooldown_tokens
+                        continue
                     target = stack.select_rewind_target(
-                        current_gen_idx=len(gen_ids),
+                        current_gen_idx=crystal_t1_idx,
                         min_rewind_tokens=cfg.min_rewind_tokens,
-                        depth_back=depth_back,
+                        depth_back=crystal_depth,
                         max_rewinds_per_unit=cfg.max_rewinds_per_unit,
                     )
-                    if target is not None:
-                        snap_t1 = backend.snapshot(session, store_device=cfg.snap_device)
-                        orig_len = len(gen_ids)
-                        pruned_txt = "".join(gen_pieces[target.gen_idx :])
+                    if target is not None and carry is not None and len(rewinds) < eff_max_rewinds:
+                        pruned_txt = "".join(gen_pieces[target.gen_idx : crystal_t1_idx])
+                        fp = (target.gen_idx, " ".join(pruned_txt.split())[:160])
+                        if fp in pruned_fingerprints:
+                            cooldown = cfg.cooldown_tokens
+                            continue
+                        pruned_fingerprints.add(fp)
+                        snap_t2 = backend.snapshot(session, store_device=cfg.snap_device)
+                        if carry.nav_source == "mean":
+                            nav_vec = torch.stack(crystal_h_buf).mean(dim=0)
+                        elif carry.nav_source == "delta" and crystal_h_t1 is not None:
+                            nav_vec = telem.hidden[0].detach() - crystal_h_t1.to(telem.hidden.device)
+                        else:
+                            nav_vec = telem.hidden[0].detach()
                         c_stats = backend.restore(
                             session,
                             target.snapshot,
-                            snap_t2=snap_t1,
-                            snap_t1=None,
+                            snap_t2=snap_t2,
+                            snap_t1=crystal_snap_t1,
                             carry=carry,
-                            nav_vec=telem.hidden[0].detach(),
+                            nav_vec=nav_vec,
                         )
                         target.rewind_count += 1
                         pos_rewind_counts[target.gen_idx] = target.rewind_count
                         stack.truncate_after(target.gen_idx)
                         gen_ids = gen_ids[: target.gen_idx]
                         gen_pieces = gen_pieces[: target.gen_idx]
-                        for sup in (supervisor, confirm_supervisor):
+                        close_think_armed = False
+                        for sup in (supervisor, confirm_supervisor, close_think_supervisor):
                             if sup is not None and hasattr(sup, "on_rewind"):
                                 sup.on_rewind()
                         re_tok = checkpoint_reentry_tok[target.unit_id]
                         logits, telem = backend.step(
-                            session, torch.tensor([[re_tok]], dtype=torch.long, device=dev), is_prefill=False
+                            session,
+                            torch.tensor([[re_tok]], dtype=torch.long, device=dev),
+                            is_prefill=False,
+                            in_think=in_think,
                         )
                         prev_state = None
                         cooldown = cfg.cooldown_tokens
@@ -473,18 +404,102 @@ def generate(
                                 rewind_idx=len(rewinds),
                                 target_unit_id=target.unit_id,
                                 t0_gen_idx=target.gen_idx,
-                                t1_gen_idx=orig_len,
-                                t2_gen_idx=orig_len,
-                                reason=reason,
-                                score=score,
+                                t1_gen_idx=crystal_t1_idx,
+                                t2_gen_idx=crystal_t1_idx + c_len,
+                                reason=crystal_reason,
+                                score=crystal_score,
                                 pruned_text=pruned_txt,
-                                realization_text="",
+                                realization_text=real_so_far,
                                 carry_stats=c_stats,
                             )
                         )
+                continue
 
-    if supervisor is not None and orig_pre_thr is not None and hasattr(supervisor, "threshold"):
-        supervisor.threshold = orig_pre_thr
+            # Query primary backtrack supervisor.
+            can_supervise = (
+                supervisor is not None
+                and carry is not None
+                and cooldown == 0
+                and len(rewinds) < eff_max_rewinds
+                and (in_think or cfg.allow_rewind_outside_think)
+            )
+            if can_supervise:
+                text_now = "".join(gen_pieces)
+                toks_since = len(gen_ids) - (latest_cp.gen_idx if latest_cp is not None else 0)
+                h_t0 = latest_cp.hidden_anchor if latest_cp is not None else None
+                pull, score, depth_back, reason = supervisor.step(
+                    text_so_far=text_now,
+                    new_piece=piece,
+                    telem=telem,
+                    state_feat=state_feat,
+                    h_t0=h_t0,
+                    tokens_since_t0=toks_since,
+                )
+                if pull:
+                    if carry.timing == "t2":
+                        crystal_active = True
+                        crystal_confirmed = False
+                        crystal_t1_idx = len(gen_ids)
+                        crystal_snap_t1 = backend.snapshot(session, store_device=cfg.snap_device)
+                        crystal_h_t1 = telem.hidden[0].detach().cpu()
+                        crystal_h_buf = [telem.hidden[0].detach().clone()]
+                        crystal_reason = reason
+                        crystal_score = score
+                        crystal_depth = depth_back
+                    else:
+                        target = stack.select_rewind_target(
+                            current_gen_idx=len(gen_ids),
+                            min_rewind_tokens=cfg.min_rewind_tokens,
+                            depth_back=depth_back,
+                            max_rewinds_per_unit=cfg.max_rewinds_per_unit,
+                        )
+                        if target is not None:
+                            snap_t1 = backend.snapshot(session, store_device=cfg.snap_device)
+                            orig_len = len(gen_ids)
+                            pruned_txt = "".join(gen_pieces[target.gen_idx :])
+                            c_stats = backend.restore(
+                                session,
+                                target.snapshot,
+                                snap_t2=snap_t1,
+                                snap_t1=None,
+                                carry=carry,
+                                nav_vec=telem.hidden[0].detach(),
+                            )
+                            target.rewind_count += 1
+                            pos_rewind_counts[target.gen_idx] = target.rewind_count
+                            stack.truncate_after(target.gen_idx)
+                            gen_ids = gen_ids[: target.gen_idx]
+                            gen_pieces = gen_pieces[: target.gen_idx]
+                            close_think_armed = False
+                            for sup in (supervisor, confirm_supervisor, close_think_supervisor):
+                                if sup is not None and hasattr(sup, "on_rewind"):
+                                    sup.on_rewind()
+                            re_tok = checkpoint_reentry_tok[target.unit_id]
+                            logits, telem = backend.step(
+                                session,
+                                torch.tensor([[re_tok]], dtype=torch.long, device=dev),
+                                is_prefill=False,
+                                in_think=in_think,
+                            )
+                            prev_state = None
+                            cooldown = cfg.cooldown_tokens
+                            rewinds.append(
+                                RewindEvent(
+                                    rewind_idx=len(rewinds),
+                                    target_unit_id=target.unit_id,
+                                    t0_gen_idx=target.gen_idx,
+                                    t1_gen_idx=orig_len,
+                                    t2_gen_idx=orig_len,
+                                    reason=reason,
+                                    score=score,
+                                    pruned_text=pruned_txt,
+                                    realization_text="",
+                                    carry_stats=c_stats,
+                                )
+                            )
+    finally:
+        if supervisor is not None and orig_pre_thr is not None and hasattr(supervisor, "threshold"):
+            supervisor.threshold = orig_pre_thr
 
     return GenerationResult(
         prompt_len=prompt_len,
@@ -584,6 +599,8 @@ class PantheonKit:
         max_new: int = 1024,
         thinking: bool = True,
         temp: float = 0.0,
+        top_p: float = 0.95,
+        top_k: int = 20,
         presence_penalty: float = 0.0,
         seed: int = 0,
         messages: list[dict] | None = None,
@@ -635,6 +652,8 @@ class PantheonKit:
             thinking=thinking,
             max_new=max_new,
             temp=temp,
+            top_p=top_p,
+            top_k=top_k,
             presence_penalty=presence_penalty,
             seed=seed,
             require_confirm=(pre_sup is not None and onset_sup is not None),
