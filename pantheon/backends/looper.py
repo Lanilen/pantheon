@@ -147,8 +147,17 @@ class LooperBackend(ModelBackend):
         self.skip_thr_answer = skip_thr_answer
         self._device = device
 
-        self._d_model = int(lm.backbone.d_model)
-        self._n_linear = sum(1 for t in getattr(lm, "layer_types", ()) if "linear" in str(t).lower())
+        self._d_model = int(
+            getattr(
+                lm.backbone,
+                "hidden_size",
+                getattr(lm.backbone, "d_model", lm.base.config.hidden_size),
+            )
+        )
+        layer_types = getattr(lm.backbone, "layer_types", None)
+        if layer_types is None:
+            layer_types = getattr(lm, "layer_types", ())
+        self._n_linear = sum(1 for t in layer_types if "linear" in str(t).lower())
         self._stop_id, self._think_end_id = resolve_special_token_ids(tokenizer)
 
     @property
