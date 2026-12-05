@@ -89,29 +89,43 @@ def _summarize_events(
     return hits, total, mean_lead
 
 
+def _event_indices(tr: dict, target_key: str) -> list[int]:
+    if target_key == "label_strict_pre" and "strict_bt_tok_indices" in tr:
+        return list(tr["strict_bt_tok_indices"])
+    return list(tr.get("bt_tok_indices", []))
+
+
 @torch.no_grad()
 def eval_expert(model: Expert, traces: list[dict], target_key: str, device: str = "cpu") -> dict:
     """Evaluate a single `Expert` on held-out traces."""
     model.eval()
     all_scores, all_labels, per_trace = [], [], []
+    depth_correct, depth_total = 0, 0
     for tr in traces:
         h_t = tr["h_t"].to(device).unsqueeze(0)
         h_t0 = tr["h_t0"].to(device).unsqueeze(0)
         st = get_state_feat(tr, device)
         sc = tr["scalar_feat"].to(device).unsqueeze(0)
-        pl, _, _ = model(h_t, h_t0, st, sc)
+        pl, dl, _ = model(h_t, h_t0, st, sc)
         probs = torch.sigmoid(pl[0]).cpu()
         labels = get_target_labels(tr, target_key).cpu()
         all_scores.append(probs)
         all_labels.append(labels)
-        per_trace.append((probs, tr.get("bt_tok_indices", [])))
+        per_trace.append((probs, _event_indices(tr, target_key)))
+        if target_key == "label_strict_pre" and "label_depth" in tr:
+            yd = tr["label_depth"].cpu()
+            mask = yd >= 0
+            if mask.any():
+                pred_d = dl[0].cpu().argmax(-1)
+                depth_correct += int((pred_d[mask] == yd[mask]).sum().item())
+                depth_total += int(mask.sum().item())
 
     scores = torch.cat(all_scores)
     labels = torch.cat(all_labels)
     auc = auroc(scores, labels)
     rec5, thr5 = recall_at_fpr(scores, labels, max_fpr=0.05)
     hits, total, lead = _summarize_events(per_trace, thr5)
-    return {
+    out = {
         "auroc": round(auc, 4),
         "token_recall_at_5pct_fpr": round(rec5, 4),
         "thr_5pct_fpr": round(thr5, 4),
@@ -120,6 +134,10 @@ def eval_expert(model: Expert, traces: list[dict], target_key: str, device: str 
         "mean_lead_tokens": lead,
         "pos_rate": round(float(labels.mean().item()), 5),
     }
+    if depth_total > 0:
+        out["depth_acc"] = round(depth_correct / depth_total, 4)
+        out["depth_n"] = depth_total
+    return out
 
 
 @torch.no_grad()
@@ -134,19 +152,27 @@ def eval_pantheon(
     pan.eval()
     all_scores, all_labels, per_trace = [], [], []
     route_sum = torch.zeros(len(pan.expert_names))
+    depth_correct, depth_total = 0, 0
     for tr in traces:
         h_t = tr["h_t"].to(device).unsqueeze(0)
         h_t0 = tr["h_t0"].to(device).unsqueeze(0)
         st = get_state_feat(tr, device)
         sc = tr["scalar_feat"].to(device).unsqueeze(0)
         anchor = tr["prompt_anchor"].to(device).unsqueeze(0)
-        pl, _, _, w = pan(h_t, h_t0, st, sc, prompt_anchor=anchor, forced_expert=forced_expert)
+        pl, dl, _, w = pan(h_t, h_t0, st, sc, prompt_anchor=anchor, forced_expert=forced_expert)
         probs = torch.sigmoid(pl[0]).cpu()
         labels = get_target_labels(tr, target_key).cpu()
         all_scores.append(probs)
         all_labels.append(labels)
-        per_trace.append((probs, tr.get("bt_tok_indices", [])))
+        per_trace.append((probs, _event_indices(tr, target_key)))
         route_sum += w[0].detach().cpu()
+        if target_key == "label_strict_pre" and "label_depth" in tr:
+            yd = tr["label_depth"].cpu()
+            mask = yd >= 0
+            if mask.any():
+                pred_d = dl[0].cpu().argmax(-1)
+                depth_correct += int((pred_d[mask] == yd[mask]).sum().item())
+                depth_total += int(mask.sum().item())
 
     scores = torch.cat(all_scores)
     labels = torch.cat(all_labels)
@@ -154,7 +180,7 @@ def eval_pantheon(
     rec5, thr5 = recall_at_fpr(scores, labels, max_fpr=0.05)
     hits, total, lead = _summarize_events(per_trace, thr5)
     mean_w = [round(float(x), 3) for x in (route_sum / max(1, len(traces))).tolist()]
-    return {
+    out = {
         "auroc": round(auc, 4),
         "token_recall_at_5pct_fpr": round(rec5, 4),
         "thr_5pct_fpr": round(thr5, 4),
@@ -163,6 +189,10 @@ def eval_pantheon(
         "mean_lead_tokens": lead,
         "mean_route_weights": mean_w,
     }
+    if depth_total > 0:
+        out["depth_acc"] = round(depth_correct / depth_total, 4)
+        out["depth_n"] = depth_total
+    return out
 
 
 def calibrate_pantheon(

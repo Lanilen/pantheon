@@ -7,8 +7,10 @@ from pathlib import Path
 
 import torch
 
-from pantheon import PantheonMoE
+from pantheon import PantheonKit, PantheonMoE
+from pantheon.boundaries import find_all_strict_contradictions, infer_rewind_depth
 from pantheon.training import harvest_traces, recalibrate_bundle, train_pantheon_bundle
+from pantheon.training.harvest import _has_repetition_stall, compute_adaptive_cap
 from test_engine import _ScriptedBackend
 
 
@@ -90,6 +92,89 @@ class TestTrainingPipelines(unittest.TestCase):
         self.assertEqual(tr["h_t"].shape[-1], 32)
         self.assertEqual(tr["state_feat"].shape[-1], 0)
         self.assertEqual(tr["scalar_feat"].shape[-1], 6)
+
+    def test_adaptive_cap_stall_and_depth_supervision(self):
+        # Adaptive cap derives from empirical p90 * multiplier, clamped to [min_cap, max_cap]
+        self.assertEqual(compute_adaptive_cap([300, 400], min_cap=1024, max_cap=4096), 4096)
+        self.assertEqual(compute_adaptive_cap([200, 300, 400, 500], min_cap=1024, max_cap=4096), 1024)
+        self.assertEqual(compute_adaptive_cap([600, 900, 1200, 1500], min_cap=1024, max_cap=4096), 2820)
+
+        # Exact repetition stall detector triggers on 32-token loop repeated 3+ times
+        loop_unit = list(range(100, 132))
+        self.assertFalse(_has_repetition_stall(list(range(200)), ngram=32, repeats=3))
+        self.assertTrue(_has_repetition_stall(loop_unit * 4, ngram=32, repeats=3))
+
+        # Strict contradiction ignores benign re-check and infers rewind depth back to contradicted unit
+        txt = (
+            "Step 1: Alice holds red ball 42.\n\n"
+            "Step 2: Bob holds blue ball 99.\n\n"
+            "Step 3: Let me double-check.\n\n"
+            "Step 4: Wait, no, Alice holds red ball 42, not green!"
+        )
+        strict = find_all_strict_contradictions(txt)
+        self.assertEqual(len(strict), 1)
+        pieces = list(txt)
+        starts = list(range(len(pieces)))
+        c1 = txt.index("Step 2:")
+        c2 = txt.index("Step 3:")
+        c3 = txt.index("Step 4:")
+        m = strict[0]
+        depth = infer_rewind_depth(
+            txt,
+            m,
+            m.char_start,
+            starts,
+            [(0, "prompt_end"), (c1, "paragraph"), (c2, "paragraph"), (c3, "paragraph")],
+            min_rewind_tokens=8,
+        )
+        self.assertEqual(depth, 2)
+
+        # End-to-end training with depth labels + unclosed negatives + quantile round-trip in PantheonKit
+        dom_traces = {
+            "apollo": _make_synthetic_traces(0, 8, d_model=16, gdn_dim=0),
+            "hera": _make_synthetic_traces(1, 8, d_model=16, gdn_dim=0),
+        }
+        for name, dom_d, think_len in (("apollo", 2, 320), ("hera", 0, 180)):
+            for i, tr in enumerate(dom_traces[name]):
+                L = tr["h_t"].shape[0]
+                tr["min_unit_tokens"] = 16
+                tr["strict_bt_tok_indices"] = list(tr["bt_tok_indices"])
+                yd = torch.full((L,), -100, dtype=torch.long)
+                yd[16:22] = dom_d
+                tr["label_depth"] = yd
+                tr["h_t"][16:22, 2 + dom_d] += 3.0
+                if i in (0, 7):
+                    # Unclosed negative traces in both val (i=0) and train (i=7) for AthenaDone
+                    tr["think_closed"] = False
+                    tr["think_close_idx"] = None
+                    tr["label_done"] = torch.zeros(L)
+                    tr["h_t"] = torch.cat([tr["h_t"], tr["h_t"]], dim=0)
+                    tr["h_t0"] = torch.cat([tr["h_t0"], tr["h_t0"]], dim=0)
+                    tr["state_feat"] = torch.cat([tr["state_feat"], tr["state_feat"]], dim=0)
+                    tr["scalar_feat"] = torch.cat([tr["scalar_feat"], tr["scalar_feat"]], dim=0)
+                    tr["label_onset"] = torch.cat([tr["label_onset"], torch.zeros(L)], dim=0)
+                    tr["label_done"] = torch.zeros(2 * L)
+                    tr["label_depth"] = torch.cat([tr["label_depth"], torch.full((L,), -100, dtype=torch.long)], dim=0)
+                else:
+                    tr["think_close_idx"] = think_len
+
+        with tempfile.TemporaryDirectory() as td:
+            summary = train_pantheon_bundle(
+                dom_traces,
+                td,
+                epochs_olympus=6,
+                epochs_spec=3,
+                epochs_done=4,
+                device="cpu",
+            )
+            self.assertTrue(summary["targets"]["strict_pre"]["has_trained_depth"])
+            self.assertGreater(summary["targets"]["strict_pre"]["pantheon_all"]["depth_acc"], 0.8)
+            self.assertGreater(summary["convergence"]["train_unclosed_neg"], 0)
+            kit = PantheonKit.load(td, device="cpu")
+            self.assertTrue(kit.has_trained_depth)
+            self.assertEqual(kit.min_unit_tokens, 16)
+            floors = kit.domain_min_think_for_effort("medium")
+            self.assertGreater(floors["apollo"], floors["hera"])
 
 
 if __name__ == "__main__":

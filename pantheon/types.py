@@ -127,6 +127,7 @@ class GenerationConfig:
 
     # Thinking-effort knob (via ConvergenceHead / AthenaDone)
     min_think_tokens: int = 96
+    domain_min_think_tokens: dict[str, int] = dataclasses.field(default_factory=dict)
 
     # Optional backend-specific kwargs (e.g., T, halt_thr, skip_thr for looped backends)
     backend_kwargs: dict[str, Any] = dataclasses.field(default_factory=dict)

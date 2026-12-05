@@ -10,6 +10,7 @@ Works identically on ANY `ModelBackend` (`HFBackend`, `LooperBackend`, or custom
 from __future__ import annotations
 
 import dataclasses
+import json
 from pathlib import Path
 from typing import Protocol
 
@@ -166,16 +167,27 @@ def generate(
         if sup is not None:
             sup.reset(prompt_anchor=telem.anchor[0])
 
-    # Apply optional per-domain rewind guardrails based on the prompt's top-1 routed expert.
+    # Apply optional per-domain rewind guardrails and data-driven min_think floor.
     eff_max_rewinds = cfg.max_total_rewinds
+    eff_min_think = int(cfg.min_think_tokens)
     orig_pre_thr = getattr(supervisor, "threshold", None) if supervisor is not None else None
     routed_weights = getattr(supervisor, "last_route_weights", None) if supervisor is not None else None
+    if not routed_weights and confirm_supervisor is not None:
+        routed_weights = getattr(confirm_supervisor, "last_route_weights", None)
     if routed_weights:
         top_dom = max(routed_weights.items(), key=lambda kv: kv[1])[0]
         if top_dom in cfg.domain_max_rewinds:
             eff_max_rewinds = int(cfg.domain_max_rewinds[top_dom])
         if top_dom in cfg.domain_pre_thresholds and supervisor is not None and hasattr(supervisor, "threshold"):
             supervisor.threshold = float(cfg.domain_pre_thresholds[top_dom])
+        if cfg.domain_min_think_tokens:
+            w_sum = sum(routed_weights.values())
+            if w_sum > 0:
+                weighted_floor = sum(
+                    w * float(cfg.domain_min_think_tokens.get(d, cfg.min_think_tokens))
+                    for d, w in routed_weights.items()
+                ) / w_sum
+                eff_min_think = max(eff_min_think, int(round(weighted_floor)))
 
     stack.push(
         gen_idx=0,
@@ -292,7 +304,7 @@ def generate(
                 and in_think
                 and not crystal_active
                 and think_end_id is not None
-                and len(gen_ids) >= cfg.min_think_tokens
+                and len(gen_ids) >= eff_min_think
             ):
                 if not close_think_armed:
                     toks_since_d = len(gen_ids) - (latest_cp.gen_idx if latest_cp is not None else 0)
@@ -545,6 +557,14 @@ DEFAULT_DOMAIN_MAX_REWINDS: dict[str, int] = {
 }
 
 
+EFFORT_FLOOR_SCALES: dict[str, float] = {
+    "off": 1.0,
+    "low": 0.5,
+    "medium": 0.8,
+    "high": 1.0,
+}
+
+
 class PantheonKit:
     """High-level 3-line interface to load a Pantheon bundle and run supervised generation."""
 
@@ -555,12 +575,18 @@ class PantheonKit:
         onset_model: PantheonMoE | Expert | None = None,
         done_model: Expert | None = None,
         gdn_gates: GDNHeadGates | None = None,
+        has_trained_depth: bool = False,
+        min_unit_tokens: int = 8,
+        domain_think_quantiles: dict[str, dict] | None = None,
         device: str = "cuda",
     ):
         self.pre_model = pre_model
         self.onset_model = onset_model
         self.done_model = done_model
         self.gdn_gates = gdn_gates
+        self.has_trained_depth = bool(has_trained_depth)
+        self.min_unit_tokens = int(min_unit_tokens)
+        self.domain_think_quantiles = dict(domain_think_quantiles or {})
         self.device = device
 
     @classmethod
@@ -573,13 +599,30 @@ class PantheonKit:
     ) -> "PantheonKit":
         """Load `strict_pre/`, `onset/`, `athena_done*.safetensors`, and optional `gdn_gates`."""
         root = Path(bundle_root)
-        pre = PantheonMoE.load_bundle(root / "strict_pre", device=device) if (root / "strict_pre" / "bundle.json").exists() else None
+        pre = None
+        has_trained_depth = False
+        min_unit_tokens = 8
+        pre_meta_path = root / "strict_pre" / "bundle.json"
+        if pre_meta_path.exists():
+            pre = PantheonMoE.load_bundle(root / "strict_pre", device=device)
+            with open(pre_meta_path) as f:
+                pre_meta = json.load(f)
+            has_trained_depth = bool(pre_meta.get("has_trained_depth", False))
+            min_unit_tokens = int(pre_meta.get("min_unit_tokens", 8))
+
         onset = PantheonMoE.load_bundle(root / "onset", device=device) if (root / "onset" / "bundle.json").exists() else None
 
         done = None
+        domain_think_quantiles: dict[str, dict] = {}
         for cand in ("convergence.safetensors", "athena_done_dodekatheon.safetensors", "athena_done.safetensors"):
-            if (root / cand).exists():
-                done = Expert.load(root / cand, device=device)
+            cpath = root / cand
+            if cpath.exists():
+                done = Expert.load(cpath, device=device)
+                meta_p = cpath.with_suffix(".json")
+                if meta_p.exists():
+                    with open(meta_p) as f:
+                        cmeta = json.load(f)
+                    domain_think_quantiles = dict(cmeta.get("domain_think_quantiles") or {})
                 break
 
         gates = None
@@ -588,7 +631,26 @@ class PantheonKit:
         elif (root / "gdn_gates.safetensors").exists():
             gates = GDNHeadGates.load(str(root / "gdn_gates.safetensors"), device=device)
 
-        return cls(pre_model=pre, onset_model=onset, done_model=done, gdn_gates=gates, device=device)
+        return cls(
+            pre_model=pre,
+            onset_model=onset,
+            done_model=done,
+            gdn_gates=gates,
+            has_trained_depth=has_trained_depth,
+            min_unit_tokens=min_unit_tokens,
+            domain_think_quantiles=domain_think_quantiles,
+            device=device,
+        )
+
+    def domain_min_think_for_effort(self, effort: str) -> dict[str, int]:
+        """Derive per-domain minimum think floors from empirical bundle closure `p10` quantiles."""
+        scale = EFFORT_FLOOR_SCALES.get(effort, 1.0)
+        preset_floor = EFFORT_PRESETS[effort].min_think_tokens if effort in EFFORT_PRESETS else 96
+        out: dict[str, int] = {}
+        for name, q in self.domain_think_quantiles.items():
+            if "p10" in q:
+                out[name] = max(preset_floor, int(round(scale * float(q["p10"]))))
+        return out
 
     def generate(
         self,
@@ -612,7 +674,14 @@ class PantheonKit:
         preset = EFFORT_PRESETS[effort]
 
         pre_sup = (
-            PantheonSupervisor(self.pre_model, threshold=preset.pre_threshold, min_consecutive=2, device=self.device, label="pre")
+            PantheonSupervisor(
+                self.pre_model,
+                threshold=preset.pre_threshold,
+                min_consecutive=2,
+                device=self.device,
+                label="pre",
+                use_depth_head=self.has_trained_depth,
+            )
             if (thinking and self.pre_model is not None)
             else None
         )
@@ -656,12 +725,14 @@ class PantheonKit:
             top_k=top_k,
             presence_penalty=presence_penalty,
             seed=seed,
+            min_unit_tokens=self.min_unit_tokens,
             require_confirm=(pre_sup is not None and onset_sup is not None),
             require_substantive=(pre_sup is not None),
             pin_entropy_thr=(1.5 if pre_sup is not None else None),
             domain_pre_thresholds=dict(DEFAULT_DOMAIN_PRE_THRESHOLDS),
             domain_max_rewinds=dict(DEFAULT_DOMAIN_MAX_REWINDS),
             min_think_tokens=preset.min_think_tokens,
+            domain_min_think_tokens=self.domain_min_think_for_effort(effort),
             backend_kwargs=bkw,
         )
         return generate(

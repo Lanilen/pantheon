@@ -109,22 +109,33 @@ def detect_strict_contradiction(text: str, lookback_chars: int = 200) -> Backtra
     return None
 
 
+def extract_content_terms(text: str) -> list[str]:
+    """Extract normalized substantive content terms (identifiers, numbers, math symbols)."""
+    if not text:
+        return []
+    cleaned = re.sub(r"```[a-zA-Z]*", " ", text)
+    cleaned = _META_FILLER_RE.sub(" ", cleaned)
+    return [
+        t.lower()
+        for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]{1,}|-?\d+(?:\.\d+)?|[+\-*/=<>!%]+", cleaned)
+    ]
+
+
 def has_substantive_realization(realization_text: str, min_content_tokens: int = 4) -> bool:
     """Return True iff the clause after the contradiction cue has real content, not meta-filler."""
     m = detect_strict_contradiction(realization_text, lookback_chars=len(realization_text) + 16)
     if m is None:
         m = detect_lexical_backtrack(realization_text, lookback_chars=len(realization_text) + 16)
     tail = realization_text[m.char_end :] if m is not None else realization_text
-    cleaned = re.sub(r"```[a-zA-Z]*", " ", tail)
-    cleaned = _META_FILLER_RE.sub(" ", cleaned)
-    content_tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]{1,}|-?\d+(?:\.\d+)?|[+\-*/=<>!%]+", cleaned)
-    return len(content_tokens) >= min_content_tokens
+    return len(extract_content_terms(tail)) >= min_content_tokens
 
 
-def find_all_lexical_backtracks(text: str) -> list[BacktrackMatch]:
-    """Find all non-overlapping lexical backtrack cues in a full trace (for offline labeling)."""
+def _find_all_pattern_matches(
+    text: str,
+    patterns: tuple[tuple[str, re.Pattern[str]], ...],
+) -> list[BacktrackMatch]:
     raw: list[BacktrackMatch] = []
-    for name, pat in BACKTRACK_PATTERNS:
+    for name, pat in patterns:
         for m in pat.finditer(text):
             raw.append(BacktrackMatch(rule=name, matched_text=m.group(0), char_start=m.start(), char_end=m.end()))
     raw.sort(key=lambda x: (x.char_start, -(x.char_end - x.char_start)))
@@ -135,6 +146,75 @@ def find_all_lexical_backtracks(text: str) -> list[BacktrackMatch]:
             merged.append(m)
             last_end = m.char_end
     return merged
+
+
+def find_all_lexical_backtracks(text: str) -> list[BacktrackMatch]:
+    """Find all non-overlapping lexical backtrack cues in a full trace (for offline labeling)."""
+    return _find_all_pattern_matches(text, BACKTRACK_PATTERNS)
+
+
+def find_all_strict_contradictions(text: str) -> list[BacktrackMatch]:
+    """Find all non-overlapping strict contradiction / error cues (excluding benign re-checks)."""
+    return _find_all_pattern_matches(text, CONTRADICTION_PATTERNS)
+
+
+def infer_rewind_depth(
+    full_text: str,
+    match: BacktrackMatch,
+    tok_idx: int,
+    piece_char_starts: list[int],
+    checkpoints: list[tuple[int, str]],
+    *,
+    min_rewind_tokens: int = 12,
+    max_depth: int = 2,
+) -> int:
+    """Infer target rewind depth `d in {0..max_depth}` for a contradiction event at `tok_idx`.
+
+    Matches substantive terms in the post-contradiction realization back against the last
+    `max_depth + 1` eligible thought units on the boundary stack, preferring the earliest
+    unit that introduced the contradicted entity/number, with a paragraph-boundary fallback.
+    """
+    eligible = [(gi, br) for gi, br in checkpoints if (tok_idx - gi) >= min_rewind_tokens]
+    if len(eligible) <= 1:
+        return 0
+    cand_k = min(max_depth + 1, len(eligible))
+    n_pcs = len(piece_char_starts)
+
+    def _tok_to_char(ti: int) -> int:
+        if ti <= 0 or n_pcs == 0:
+            return 0
+        if ti >= n_pcs:
+            return len(full_text)
+        return piece_char_starts[ti]
+
+    real_tail = full_text[match.char_end : min(len(full_text), match.char_end + 180)]
+    real_terms = set(extract_content_terms(real_tail))
+
+    overlaps: list[int] = []
+    for d in range(cand_k):
+        start_tok = eligible[-1 - d][0]
+        end_tok = tok_idx if d == 0 else eligible[-d][0]
+        seg = full_text[_tok_to_char(start_tok) : _tok_to_char(end_tok)]
+        seg_terms = set(extract_content_terms(seg))
+        overlaps.append(len(real_terms & seg_terms))
+
+    max_ov = max(overlaps) if overlaps else 0
+    if max_ov >= 2:
+        for d in range(cand_k - 1, -1, -1):
+            if overlaps[d] >= 2:
+                return d
+    elif max_ov == 1:
+        for d in range(cand_k - 1, -1, -1):
+            if overlaps[d] >= 1:
+                return d
+
+    # Structural fallback: nearest paragraph boundary among candidates, or step back if unit is tiny.
+    for d in range(cand_k):
+        if eligible[-1 - d][1] in ("paragraph", "prompt_end"):
+            return d
+    if (tok_idx - eligible[-1][0]) < 24 and cand_k >= 2:
+        return 1
+    return 0
 
 
 def classify_boundary(prev_text: str, new_piece: str) -> str | None:
