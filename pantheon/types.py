@@ -124,6 +124,7 @@ class GenerationConfig:
     # Optional per-domain rewind guardrails (e.g. conservative code domains so self-checks don't burn budget)
     domain_pre_thresholds: dict[str, float] = dataclasses.field(default_factory=dict)
     domain_max_rewinds: dict[str, int] = dataclasses.field(default_factory=dict)
+    domain_max_depth: dict[str, int] = dataclasses.field(default_factory=dict)
 
     # Thinking-effort knob (via Delphi convergence oracle)
     min_think_tokens: int = 96

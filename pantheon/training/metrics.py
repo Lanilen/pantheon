@@ -95,12 +95,33 @@ def _event_indices(tr: dict, target_key: str) -> list[int]:
     return list(tr.get("bt_tok_indices", []))
 
 
+def _summarize_depth(preds: list[torch.Tensor], targets: list[torch.Tensor]) -> dict:
+    if not preds:
+        return {}
+    p = torch.cat(preds)
+    y = torch.cat(targets)
+    acc = float((p == y).float().mean().item())
+    per_cls = []
+    pred_dist = {}
+    for c in (0, 1, 2):
+        pred_dist[str(c)] = int((p == c).sum().item())
+        mc = y == c
+        if bool(mc.any().item()):
+            per_cls.append(float((p[mc] == c).float().mean().item()))
+    return {
+        "depth_acc": round(acc, 4),
+        "depth_macro_acc": round(sum(per_cls) / max(1, len(per_cls)), 4),
+        "depth_pred_dist": pred_dist,
+        "depth_n": int(len(y)),
+    }
+
+
 @torch.no_grad()
 def eval_expert(model: Expert, traces: list[dict], target_key: str, device: str = "cpu") -> dict:
     """Evaluate a single `Expert` on held-out traces."""
     model.eval()
     all_scores, all_labels, per_trace = [], [], []
-    depth_correct, depth_total = 0, 0
+    depth_preds, depth_tgts = [], []
     for tr in traces:
         h_t = tr["h_t"].to(device).unsqueeze(0)
         h_t0 = tr["h_t0"].to(device).unsqueeze(0)
@@ -116,9 +137,8 @@ def eval_expert(model: Expert, traces: list[dict], target_key: str, device: str 
             yd = tr["label_depth"].cpu()
             mask = yd >= 0
             if mask.any():
-                pred_d = dl[0].cpu().argmax(-1)
-                depth_correct += int((pred_d[mask] == yd[mask]).sum().item())
-                depth_total += int(mask.sum().item())
+                depth_preds.append(dl[0].cpu().argmax(-1)[mask])
+                depth_tgts.append(yd[mask])
 
     scores = torch.cat(all_scores)
     labels = torch.cat(all_labels)
@@ -134,9 +154,7 @@ def eval_expert(model: Expert, traces: list[dict], target_key: str, device: str 
         "mean_lead_tokens": lead,
         "pos_rate": round(float(labels.mean().item()), 5),
     }
-    if depth_total > 0:
-        out["depth_acc"] = round(depth_correct / depth_total, 4)
-        out["depth_n"] = depth_total
+    out.update(_summarize_depth(depth_preds, depth_tgts))
     return out
 
 
@@ -152,7 +170,7 @@ def eval_pantheon(
     pan.eval()
     all_scores, all_labels, per_trace = [], [], []
     route_sum = torch.zeros(len(pan.expert_names))
-    depth_correct, depth_total = 0, 0
+    depth_preds, depth_tgts = [], []
     for tr in traces:
         h_t = tr["h_t"].to(device).unsqueeze(0)
         h_t0 = tr["h_t0"].to(device).unsqueeze(0)
@@ -170,9 +188,8 @@ def eval_pantheon(
             yd = tr["label_depth"].cpu()
             mask = yd >= 0
             if mask.any():
-                pred_d = dl[0].cpu().argmax(-1)
-                depth_correct += int((pred_d[mask] == yd[mask]).sum().item())
-                depth_total += int(mask.sum().item())
+                depth_preds.append(dl[0].cpu().argmax(-1)[mask])
+                depth_tgts.append(yd[mask])
 
     scores = torch.cat(all_scores)
     labels = torch.cat(all_labels)
@@ -189,9 +206,7 @@ def eval_pantheon(
         "mean_lead_tokens": lead,
         "mean_route_weights": mean_w,
     }
-    if depth_total > 0:
-        out["depth_acc"] = round(depth_correct / depth_total, 4)
-        out["depth_n"] = depth_total
+    out.update(_summarize_depth(depth_preds, depth_tgts))
     return out
 
 

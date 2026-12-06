@@ -70,6 +70,30 @@ def compute_domain_think_quantiles(domain_traces: dict[str, list[dict]]) -> dict
     return out
 
 
+def _depth_class_weights(traces: list[dict], n_classes: int = 3, *, max_weight: float = 8.0, device: str = "cuda") -> torch.Tensor | None:
+    """Compute smoothed inverse-frequency class weights for imbalanced rewind depth `{0, 1, 2}`."""
+    counts = torch.zeros(n_classes, dtype=torch.float64)
+    for tr in traces:
+        yd = tr.get("label_depth")
+        if yd is None:
+            continue
+        for c in range(n_classes):
+            counts[c] += float((yd == c).sum().item())
+    total = float(counts.sum().item())
+    if total <= 0:
+        return None
+    present = counts > 0
+    if int(present.sum().item()) <= 1:
+        return None
+    w = torch.ones(n_classes, dtype=torch.float64)
+    n_pres = float(present.sum().item())
+    for c in range(n_classes):
+        if counts[c] > 0:
+            w[c] = min(max_weight, (total / (n_pres * counts[c])) ** 0.75)
+    w = w / w[present].mean().clamp_min(1e-6)
+    return w.to(device=device, dtype=torch.float32)
+
+
 def train_olympus(
     train_traces: list[dict],
     val_traces: list[dict],
@@ -81,6 +105,7 @@ def train_olympus(
     hidden: int = 96,
     use_gru: bool = True,
     depth_loss_weight: float = 0.25,
+    balance_depth_classes: bool = True,
     seed: int = 0,
     device: str = "cuda",
 ) -> tuple[Expert, dict]:
@@ -96,6 +121,11 @@ def train_olympus(
     )
     model = Expert(cfg).to(device)
     use_depth = (target == "label_strict_pre") and depth_loss_weight > 0.0 and _has_depth_labels(train_traces)
+    depth_w = (
+        _depth_class_weights(train_traces, cfg.max_depth_classes, device=device)
+        if (use_depth and balance_depth_classes)
+        else None
+    )
 
     n_pos = sum(float(get_target_labels(t, target).sum().item()) for t in train_traces)
     n_tot = sum(len(get_target_labels(t, target)) for t in train_traces)
@@ -123,7 +153,7 @@ def train_olympus(
                 yd = tr["label_depth"].to(device)
                 if bool((yd >= 0).any().item()):
                     loss = loss + depth_loss_weight * F.cross_entropy(
-                        dl[0], yd, ignore_index=-100
+                        dl[0], yd, weight=depth_w, ignore_index=-100
                     )
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -152,6 +182,7 @@ def train_residual_specialist(
     bottleneck: int = 32,
     hidden: int = 48,
     depth_loss_weight: float = 0.25,
+    balance_depth_classes: bool = True,
     device: str = "cuda",
 ) -> Expert:
     """Train a tiny zero-init domain residual specialist on top of frozen `Olympus`."""
@@ -169,6 +200,11 @@ def train_residual_specialist(
     torch.nn.init.zeros_(res.head_depth.weight)
     torch.nn.init.zeros_(res.head_depth.bias)
     use_depth = (target == "label_strict_pre") and depth_loss_weight > 0.0 and _has_depth_labels(train_traces)
+    depth_w = (
+        _depth_class_weights(train_traces, cfg.max_depth_classes, device=device)
+        if (use_depth and balance_depth_classes)
+        else None
+    )
 
     olympus.eval()
     n_pos = sum(float(get_target_labels(t, target).sum().item()) for t in train_traces)
@@ -200,7 +236,7 @@ def train_residual_specialist(
                 yd = tr["label_depth"].to(device)
                 if bool((yd >= 0).any().item()):
                     loss = loss + depth_loss_weight * F.cross_entropy(
-                        sdl[0] + residual_scale * rdl[0], yd, ignore_index=-100
+                        sdl[0] + residual_scale * rdl[0], yd, weight=depth_w, ignore_index=-100
                     )
             loss.backward()
             torch.nn.utils.clip_grad_norm_(res.parameters(), 1.0)
@@ -377,6 +413,7 @@ def train_pantheon_bundle(
     epochs_done: int = 16,
     train_residual_scale: float = 0.5,
     depth_loss_weight: float = 0.25,
+    balance_depth_classes: bool = True,
     include_unclosed_done: bool = True,
     auto_calibrate: bool = True,
     device: str = "cuda",
@@ -411,6 +448,7 @@ def train_pantheon_bundle(
             target=target,
             epochs=epochs_olympus,
             depth_loss_weight=depth_loss_weight,
+            balance_depth_classes=balance_depth_classes,
             device=device,
         )
         oly_per = {n: eval_expert(olympus, dom_va[n], target, device=device) for n in names}
@@ -429,6 +467,7 @@ def train_pantheon_bundle(
                     residual_scale=train_residual_scale,
                     epochs=epochs_spec,
                     depth_loss_weight=depth_loss_weight,
+                    balance_depth_classes=balance_depth_classes,
                     device=device,
                 )
                 chk = PantheonMoE({n: exp}, top_k=1, shared_expert=olympus, residual_scale=train_residual_scale).to(device)

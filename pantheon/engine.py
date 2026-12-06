@@ -169,6 +169,7 @@ def generate(
 
     # Apply optional per-domain rewind guardrails and data-driven min_think floor.
     eff_max_rewinds = cfg.max_total_rewinds
+    eff_max_depth: int | None = None
     eff_min_think = int(cfg.min_think_tokens)
     orig_pre_thr = getattr(supervisor, "threshold", None) if supervisor is not None else None
     routed_weights = getattr(supervisor, "last_route_weights", None) if supervisor is not None else None
@@ -178,6 +179,8 @@ def generate(
         top_dom = max(routed_weights.items(), key=lambda kv: kv[1])[0]
         if top_dom in cfg.domain_max_rewinds:
             eff_max_rewinds = int(cfg.domain_max_rewinds[top_dom])
+        if top_dom in cfg.domain_max_depth:
+            eff_max_depth = int(cfg.domain_max_depth[top_dom])
         if top_dom in cfg.domain_pre_thresholds and supervisor is not None and hasattr(supervisor, "threshold"):
             supervisor.threshold = float(cfg.domain_pre_thresholds[top_dom])
         if cfg.domain_min_think_tokens:
@@ -368,7 +371,7 @@ def generate(
                     target = stack.select_rewind_target(
                         current_gen_idx=crystal_t1_idx,
                         min_rewind_tokens=cfg.min_rewind_tokens,
-                        depth_back=crystal_depth,
+                        depth_back=(min(crystal_depth, eff_max_depth) if eff_max_depth is not None else crystal_depth),
                         max_rewinds_per_unit=cfg.max_rewinds_per_unit,
                     )
                     if target is not None and carry is not None and len(rewinds) < eff_max_rewinds:
@@ -448,6 +451,9 @@ def generate(
                     tokens_since_t0=toks_since,
                 )
                 if pull:
+                    if eff_max_depth is not None and depth_back > eff_max_depth:
+                        depth_back = eff_max_depth
+                        reason = f"{reason}:cap={eff_max_depth}"
                     if carry.timing == "t2":
                         crystal_active = True
                         crystal_confirmed = False
