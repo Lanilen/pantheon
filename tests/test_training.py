@@ -75,7 +75,7 @@ class TestTrainingPipelines(unittest.TestCase):
                 self.assertGreater(summary["targets"]["onset"]["pantheon_all"]["auroc"], 0.85)
                 self.assertGreater(summary["convergence"]["auroc"], 0.85)
                 self.assertTrue((Path(td) / "strict_pre" / "bundle.json").exists())
-                self.assertTrue((Path(td) / "convergence.safetensors").exists())
+                self.assertTrue((Path(td) / "delphi.safetensors").exists())
 
                 pan = PantheonMoE.load_bundle(Path(td) / "strict_pre", device="cpu")
                 stats = recalibrate_bundle(pan, dom_traces, target="label_strict_pre", epochs=2, device="cpu")
@@ -144,7 +144,7 @@ class TestTrainingPipelines(unittest.TestCase):
                 tr["label_depth"] = yd
                 tr["h_t"][16:22, 2 + dom_d] += 3.0
                 if i in (0, 7):
-                    # Unclosed negative traces in both val (i=0) and train (i=7) for AthenaDone
+                    # Unclosed negative traces in both val (i=0) and train (i=7) for Delphi
                     tr["think_closed"] = False
                     tr["think_close_idx"] = None
                     tr["label_done"] = torch.zeros(L)

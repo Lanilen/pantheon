@@ -125,7 +125,7 @@ class GenerationConfig:
     domain_pre_thresholds: dict[str, float] = dataclasses.field(default_factory=dict)
     domain_max_rewinds: dict[str, int] = dataclasses.field(default_factory=dict)
 
-    # Thinking-effort knob (via ConvergenceHead / AthenaDone)
+    # Thinking-effort knob (via Delphi convergence oracle)
     min_think_tokens: int = 96
     domain_min_think_tokens: dict[str, int] = dataclasses.field(default_factory=dict)
 

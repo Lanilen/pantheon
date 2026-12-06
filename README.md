@@ -6,7 +6,7 @@ During `<think>...</think>` generation, Pantheon reads a model's internal hidden
 
 1. **Pre-Backtrack Detection & Cache Rewind (`Olympus` + `Dodekatheon` MoE)**
    - Detects reasoning detours **before** or **at** lexical onset (`"Wait, no..."`, `"Actually, that's wrong..."`), confirms substantive realizations, truncates the dead-end branch out of the KV cache back to the thought-unit boundary `t0`, and optionally carries the corrective insight across the rewind via norm-preserved recurrent state surgery (`GDNHeadGates`).
-2. **Continuous Thinking-Effort Knob (`ConvergenceHead`)**
+2. **Continuous Thinking-Effort Knob (`Delphi` Convergence Oracle)**
    - Detects when internal reasoning has converged (strictly before `</think>` is emitted) and cleanly closes `</think>` at a natural line/paragraph boundary — giving binary on/off thinking models a continuous `low` / `medium` / `high` thinking-effort lever.
 
 ---
@@ -26,7 +26,7 @@ Prompt prelude anchor ──► 12-way Router (prompt-level, once per sequence)
                                                    │
                  ┌─────────────────────────────────┴──────────────────────────────┐
                  ▼                                                                ▼
-     2-Stage Backtrack Supervisor                                      ConvergenceHead (171K)
+     2-Stage Backtrack Supervisor                                      Delphi Oracle (171K)
      (strict_pre + onset confirmation)                                 (thinking-effort knob)
                  │                                                                │
                  ▼                                                                ▼
@@ -144,7 +144,7 @@ domain_traces = {
     "athena": harvest_traces(backend, logic_prompts, max_new=640),
 }
 
-# Trains Olympus + residual specialists + prompt router + ConvergenceHead,
+# Trains Olympus + residual specialists + prompt router + Delphi oracle,
 # auto-calibrates (top_k, residual_scale) on val, and verifies safetensors round-trip.
 summary = train_pantheon_bundle(domain_traces, out_dir="./my_pantheon_bundle", device="cuda")
 ```
@@ -170,7 +170,7 @@ pan.save_bundle("./adapted_bundle/strict_pre")
 pantheon/
 ├── types.py              # StepTelemetry, CarryOverSpec, GenerationConfig, GenerationResult
 ├── domains.py            # Canonical 12-domain Dodekatheon registry
-├── model.py              # Expert (Olympus / Specialist / ConvergenceHead), PantheonMoE, PantheonSupervisor
+├── model.py              # Expert (Olympus / Specialist / Delphi), PantheonMoE, PantheonSupervisor
 ├── boundaries.py         # Thought-unit BoundaryStack & lexical/contradiction/substantive filters
 ├── cache.py              # Pure-KV and hybrid KV+GDN snapshot, rewind & recurrent state surgery
 ├── gdn_gates.py          # Per-head GDN carryover gates (GDNHeadGates)
@@ -181,7 +181,7 @@ pantheon/
 │   └── looper.py         # Optional recurrent-depth looper backend (lazy import)
 └── training/
     ├── harvest.py        # Model-agnostic trace & activation harvester
-    ├── train.py          # Unified Olympus + Dodekatheon + Router + ConvergenceHead trainer
+    ├── train.py          # Unified Olympus + Dodekatheon + Router + Delphi trainer
     ├── adapt.py          # Fast 2.2% head/norm + router recalibration
     └── metrics.py        # AUROC, recall@5% FPR, event lead time, auto-calibration
 ```

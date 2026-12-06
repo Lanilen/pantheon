@@ -16,7 +16,7 @@ Architecture overview:
       `pantheon.engine.generate()`.
 
 Bundle format stores `olympus.safetensors`, `expert_<name>.safetensors`, `router.safetensors`,
-`bundle.json`, and optional `convergence.safetensors` / `athena_done*.safetensors`.
+`bundle.json`, and optional `delphi.safetensors` (or legacy `convergence.safetensors`).
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _rmsnorm(x: torch.Tensor, w: torch.Tensor, eps: float = 1e-5) -> torch.Tenso
 
 @dataclasses.dataclass
 class ExpertConfig:
-    """Hyperparameters for a single Pantheon `Expert` (Olympus stem, specialist, or ConvergenceHead)."""
+    """Hyperparameters for a single Pantheon `Expert` (Olympus stem, specialist, or Delphi convergence oracle)."""
 
     d_model: int = 1024
     gdn_dim: int = 0              # 0 for pure-KV models; 4 * N_linear for hybrid KV+GDN models
@@ -318,7 +318,7 @@ class PantheonMoE(nn.Module):
 
 
 class PantheonSupervisor:
-    """Online stateful supervisor wrapping a single `Expert` (e.g. Olympus / ConvergenceHead)
+    """Online stateful supervisor wrapping a single `Expert` (e.g. Olympus / Delphi)
     or a routed `PantheonMoE` (Olympus + Dodekatheon).
     """
 

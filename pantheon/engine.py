@@ -4,7 +4,7 @@ Works identically on ANY `ModelBackend` (`HFBackend`, `LooperBackend`, or custom
   - Thought-unit boundary stack (`BoundaryStack`) + optional entropy-fork pinning
   - 2-stage backtrack supervision (`strict_pre` early detector + `onset` confirmation + substantive check)
   - Exact cache rewind + optional latent carry-over (`CarryOverSpec`)
-  - Continuous thinking-effort knob (`ConvergenceHead` / `AthenaDone` closing `</think>` at natural breaks)
+  - Continuous thinking-effort knob (`Delphi` convergence oracle closing `</think>` at natural breaks)
   - `PantheonKit`: 3-line high-level wrapper loading a full bundle directory with `"low" | "medium" | "high"` effort presets
 """
 from __future__ import annotations
@@ -597,7 +597,7 @@ class PantheonKit:
         gdn_gates_path: str | Path | None = None,
         device: str = "cuda",
     ) -> "PantheonKit":
-        """Load `strict_pre/`, `onset/`, `athena_done*.safetensors`, and optional `gdn_gates`."""
+        """Load `strict_pre/`, `onset/`, `delphi.safetensors` (or legacy `convergence.safetensors`), and optional `gdn_gates`."""
         root = Path(bundle_root)
         pre = None
         has_trained_depth = False
@@ -614,7 +614,7 @@ class PantheonKit:
 
         done = None
         domain_think_quantiles: dict[str, dict] = {}
-        for cand in ("convergence.safetensors", "athena_done_dodekatheon.safetensors", "athena_done.safetensors"):
+        for cand in ("delphi.safetensors", "convergence.safetensors", "athena_done_dodekatheon.safetensors", "athena_done.safetensors"):
             cpath = root / cand
             if cpath.exists():
                 done = Expert.load(cpath, device=device)

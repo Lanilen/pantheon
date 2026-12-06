@@ -1,4 +1,4 @@
-"""Unified trainer for Olympus (shared stem) + N-Expert PantheonMoE + Cross-Domain ConvergenceHead.
+"""Unified trainer for Olympus (shared stem) + N-Expert PantheonMoE + Cross-Domain Delphi Oracle.
 
 Works identically on traces harvested from ANY model (`gdn_dim == 0` pure-KV or hybrid KV+GDN).
 Automatically calibrates `(top_k, residual_scale)` on held-out validation traces and verifies
@@ -299,7 +299,7 @@ def train_convergence_head(
     include_unclosed: bool = True,
     device: str = "cuda",
 ) -> tuple[Expert | None, dict]:
-    """Train unified Cross-Domain ConvergenceHead (`AthenaDone`, strictly pre-`</think>`)."""
+    """Train unified Cross-Domain Delphi convergence oracle (strictly pre-`</think>`)."""
     tr_all = _slice_done_traces(train_traces, include_unclosed=include_unclosed)
     va_all = _slice_done_traces(val_traces, include_unclosed=include_unclosed)
     tr_closed = sum(1 for t in tr_all if not t.get("is_unclosed_neg", False))
@@ -381,7 +381,7 @@ def train_pantheon_bundle(
     auto_calibrate: bool = True,
     device: str = "cuda",
 ) -> dict:
-    """End-to-end one-call training of Olympus + N-Expert PantheonMoE + ConvergenceHead."""
+    """End-to-end one-call training of Olympus + N-Expert PantheonMoE + Delphi convergence oracle."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     names = list(domain_traces.keys())
@@ -505,7 +505,7 @@ def train_pantheon_bundle(
         all_tr, all_va, epochs=epochs_done, include_unclosed=include_unclosed_done, device=device
     )
     if done_model is not None:
-        conv_path = out / "convergence.safetensors"
+        conv_path = out / "delphi.safetensors"
         done_model.save(conv_path)
         conv_meta_path = conv_path.with_suffix(".json")
         with open(conv_meta_path) as f:
@@ -513,6 +513,7 @@ def train_pantheon_bundle(
         conv_meta["domain_think_quantiles"] = domain_quantiles
         with open(conv_meta_path, "w") as f:
             json.dump(conv_meta, f, indent=2)
+    summary["delphi"] = done_m
     summary["convergence"] = done_m
 
     with open(out / "pantheon_summary.json", "w") as f:
