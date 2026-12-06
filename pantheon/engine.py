@@ -557,9 +557,10 @@ DEFAULT_DOMAIN_PRE_THRESHOLDS: dict[str, float] = {
     "artemis": 0.85,
     "hephaestus": 0.85,
 }
+# Code synthesis domains default to Delphi-only (0 unguided rewinds; rewinds stay on for reasoning domains).
 DEFAULT_DOMAIN_MAX_REWINDS: dict[str, int] = {
-    "artemis": 1,
-    "hephaestus": 1,
+    "artemis": 0,
+    "hephaestus": 0,
 }
 
 
