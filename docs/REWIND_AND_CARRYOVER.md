@@ -2,6 +2,8 @@
 
 This document explains how Pantheon detects dead-end branches, selects safe rewind targets (including code-aware block splicing), transplants recurrent GDN state across a KV rewind, and applies rewind-triggered temperature escalation.
 
+> **Conceptual lens (and an honest caveat):** Append-only `<think>` generation is structurally *monotonic* at the KV-cache level — retracted hypotheses stay in self-attention and keep pulling small models back into loops. Pantheon's KV truncation + GDN carryover can be viewed as a **very lightweight, post-hoc neural approximation of non-monotonic belief revision** (contracting a falsified branch from KV while retaining the negative lesson in recurrent state). We want to be careful not to overclaim rigor here: on an unstructured thinking backbone like `Qwen3.5`, boundary detection and state blending remain heuristic approximations. A genuinely rigorous version requires training a future backbone natively for *structured thinking* with explicit branch and revision markers so rewind boundaries and recurrent blending are exact rather than inferred.
+
 ---
 
 ## 1. Two-Stage Backtrack Detection & Crystallization Window
