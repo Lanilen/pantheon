@@ -1,0 +1,109 @@
+model: Qwen/Qwen3.5-9B
+architecture:
+  d_model: 4096
+  anchor_layer: 10
+  monitor_layer: 21
+  linear_gdn_layers: 24
+  gdn_state_feature_dim: 96
+
+decontamination:
+  exact_hash: sha256_normalized_words
+  shingle_k: 13
+  code_entry_point_min_len: 8
+  taco_cutoff_date: "< 2024-01-01"
+  surviving_eval_overlaps: 0
+  indexed_eval_benchmarks:
+    - aime_2024 (30)
+    - aime_2025 (30)
+    - aime_2026 (30)
+    - math500 (500)
+    - gsm8k_test (1319)
+    - lcb_v6 (175)
+    - humanevalplus (164)
+    - humanevalpack (164)
+    - mbppplus (378)
+    - mmlu_pro (12102)
+    - bbh (750)
+    - gpqa_diamond (198, hashed_in_memory_only)
+
+training_corpora:
+  pool9b_verifiable:
+    seed: 42
+    total_prompts: 5737
+    upstream_sources:
+      - repo: EleutherAI/hendrycks_math
+        license: MIT
+        split: train
+        filter: levels 2..5 (L3-5 weight 1.0, L2 weight 0.45), boxed answer <= 80 chars
+        kept: 1500
+        routes_to: math (math_boxed)
+      - repo: AI-MO/NuminaMath-1.5
+        license: Apache-2.0
+        split: train
+        filter: valid=Yes, math-word-problem, English, excluding amc_aime/metamath/synthetic_math/cn_k12/proofs
+        subsets_kept: {olympiads: 321, aops_forum: 270, cn_contest: 220, orca_math: 140, inequalities: 49}
+        kept: 1000
+        routes_to: math (math_boxed)
+      - repo: openai/gsm8k
+        license: MIT
+        split: train
+        kept: 500
+        routes_to: math (math_boxed)
+      - repo: TIGER-Lab/AceCode-87K
+        license: Apache-2.0
+        split: train
+        filter: ">= 4 assert tests (cap 16), no file/net I/O, English, entry-point deduped"
+        subsets_kept: {oss: 566, evol: 561, bigcode_python_fns: 73}
+        kept: 1200
+        routes_to: code (python_assert)
+      - repo: likaixin/TACO-verified
+        license: Apache-2.0 / MIT
+        filter: "date < 2024-01-01, no pictures, >= 3 I/O tests <= 100KB, entry-point & 13-gram deduped"
+        subsets_kept: {codeforces: 618, codewars: 163, aizu: 79, codechef: 39, atcoder: 20, hackerrank: 10, hackerearth: 4, leetcode: 4}
+        kept: 937
+        routes_to: code (taco_io)
+      - repo: allenai/ai2_arc
+        license: CC-BY-SA-4.0
+        split: train (ARC-Challenge 5x weight + ARC-Easy 1x)
+        kept: 600
+        routes_to: science_mcq (mcq_letter)
+
+  pantheon_v2_base_harvest:
+    source: pantheon_pool.jsonl (5,200 disjoint 12-domain prompts; see qwen35-0.8b.yaml)
+    quotas:
+      deep_domains: {domains: [apollo, artemis, hephaestus, athena], traces_per_domain: 24}
+      fast_domains: {domains: [demeter, hestia, hermes, zeus, dionysus, aphrodite, hera, poseidon], traces_per_domain: 16}
+    adaptive_cap: {pilot_n: 6, cap_mult: 2.0, min_cap: 1024, max_cap: 4096, min_unit_tokens: 16}
+
+  pantheon_v2_1_augmentation:
+    seed: 20261209
+    source: decontaminated pool9b + matching 9B traces (zero HumanEval/MBPP+ touch)
+    augmentations:
+      artemis_aug:
+        domain: code_algo
+        count: 150
+        composition: {docstring_fenced: 60, docstring_bare: 45, spec_assert_tdd: 45}
+        used_for: [trace_harvesting, router_anchor_refit]
+        router_mix: "150 artemis_aug + 150 Dolci prose = 300"
+      hephaestus_aug:
+        domain: code_swe
+        count: 150
+        composition: single AST/regex semantic bug injection wrapped in bugfix_docstring / bugfix_doc_assert templates
+        used_for: [router_anchor_refit_only]
+        trace_labeling_note: "Excluded from trace labeling because \\bbug\\b triggers false-positive CONTRADICTION_PATTERNS; hephaestus trace features keep clean Nemotron Code synthesis traces."
+        router_mix: "150 hephaestus_aug + 150 Nemotron Code = 300"
+      apollo_aug:
+        domain: math
+        count: 140
+        source_subsets: [gsm8k_train, hendrycks_math, numina:orca_math]
+        used_for: [expanded_apollo_harvest, router_anchor_refit]
+        router_mix: "140 apollo_aug + 160 pantheon_pool math = 300"
+      other_9_domains:
+        source: pantheon_pool.jsonl
+        router_mix: "<= 300 prompts per domain; v2 harvested feature traces reused via symlink"
+    training_hparams:
+      val_frac: 0.25
+      epochs_olympus: 18
+      epochs_spec: 12
+      epochs_delphi: 18
+      depth_loss_weight: 0.25

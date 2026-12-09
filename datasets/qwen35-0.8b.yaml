@@ -1,0 +1,118 @@
+model: Qwen/Qwen3.5-0.8B
+architecture:
+  d_model: 1024
+  anchor_layer: 7
+  monitor_layer: 15
+  linear_gdn_layers: 18
+  gdn_heads_per_layer: 16
+  gdn_state_feature_dim: 72
+
+decontamination:
+  exact_hash: sha256_normalized_words
+  shingle_k: 13
+  code_entry_point_min_len: 8
+  surviving_eval_overlaps: 0
+  loop_vs_pantheon_overlap: 0
+  indexed_eval_benchmarks:
+    - aime_2024 (30)
+    - aime_2025 (30)
+    - aime_2026 (30)
+    - math500 (500)
+    - gsm8k_test (1319)
+    - lcb_v6 (175)
+    - humanevalplus (164)
+    - humanevalpack (164)
+    - mbppplus (378)
+    - mmlu_pro (12102)
+    - bbh (750)
+    - hendrycks_math_test (5000)
+
+training_corpora:
+  dodekatheon_12domain:
+    seed: 42
+    max_len: 2048
+    split_ratio:
+      loop_train_traces: 0.70   # 11,604 traces (9,124 think + 2,480 direct)
+      pantheon_pool: 0.30       # 5,200 disjoint prompts
+    upstream_sources:
+      - repo: allenai/Dolci-Think-SFT-Clean-v2
+        license: ODC-By
+        selection: sampled shards data/train-XXXXX-of-00128.parquet
+        routes_to: [artemis, hephaestus, zeus, dionysus, aphrodite, athena, poseidon, demeter, hera, safety_abstain]
+      - repo: nvidia/Llama-Nemotron-Post-Training-Dataset
+        license: CC-BY-4.0
+        selection:
+          - SFT/math/math_v1.1.jsonl (24 x 16MB HTTP ranges) -> apollo
+          - SFT/science/science.jsonl (16 x 12MB HTTP ranges) -> demeter
+          - SFT/code/code_v1.1.jsonl (20 x 16MB HTTP ranges) -> hephaestus
+          - SFT/chat/chat.jsonl (8 x 12MB HTTP ranges) -> aphrodite
+          - SFT/safety/safety.jsonl (4 x 8MB HTTP ranges) -> safety_abstain
+      - repo: HuggingFaceTB/smoltalk2
+        license: Apache-2.0
+        selection:
+          - SFT/smolagents_toolcalling_traces_think-00000-of-00001.parquet -> hermes
+          - SFT/hermes_function_calling_v1_no_think-00000-of-00001.parquet -> hermes
+          - SFT/table_gpt_Qwen3_32B_think-00000-of-00001.parquet -> hestia
+          - SFT/table_gpt_no_think-00000-of-00001.parquet -> hestia
+          - SFT/Mixture_of_Thoughts_science_no_think-00000-of-00001.parquet -> demeter
+          - SFT/aya_dataset_Qwen3_32B_think-00000-of-00001.parquet -> poseidon
+          - SFT/smoltalk_everyday_convs_reasoning_Qwen3_32B_think-00000-of-00001.parquet -> hera
+          - SFT/smoltalk_systemchats_Qwen3_32B_think-00000-of-00001.parquet -> hera
+      - repo: allenai/tulu-3-sft-mixture
+        license: ODC-By
+        selection: data/train-XXXXX-of-00006.parquet (direct no-think retention turns)
+        routes_to: [apollo, artemis, hephaestus, zeus, aphrodite, hera, poseidon, safety_abstain]
+    domain_quotas:
+      apollo_math:             {loop_think: 957, loop_direct: 240, pantheon_pool: 500}
+      artemis_code_algo:       {loop_think: 960, loop_direct: 240, pantheon_pool: 500}
+      hephaestus_code_swe:     {loop_think: 556, loop_direct: 160, pantheon_pool: 350}
+      demeter_stem_science:    {loop_think: 960, loop_direct: 240, pantheon_pool: 500}
+      athena_logic_verified:   {loop_think: 491, loop_direct: 200, pantheon_pool: 450}
+      hestia_tabular_data:     {loop_think: 640, loop_direct: 160, pantheon_pool: 350}
+      hermes_tool_agent:       {loop_think: 640, loop_direct: 160, pantheon_pool: 350}
+      zeus_precise_if:         {loop_think: 800, loop_direct: 200, pantheon_pool: 450}
+      dionysus_persona:        {loop_think: 800, loop_direct: 200, pantheon_pool: 450}
+      aphrodite_chat_analysis: {loop_think: 800, loop_direct: 200, pantheon_pool: 450}
+      hera_general_qa:         {loop_think: 640, loop_direct: 160, pantheon_pool: 350}
+      poseidon_multilingual:   {loop_think: 640, loop_direct: 160, pantheon_pool: 350}
+      safety_abstain:          {loop_think: 240, loop_direct: 160, pantheon_pool: 150}
+
+  loop_rlvr_drgrpo:
+    upstream_sources:
+      - repo: EleutherAI/hendrycks_math
+        license: MIT
+        split: train
+        filter: levels 1..4, boxed answer present, 13-gram decontaminated vs MATH-500/GSM8K/AIME
+    gsm8k_train_used: 0
+
+  pantheon_v2_harvest:
+    source: pantheon_pool.jsonl (strictly disjoint)
+    total_traces: 288
+    train_split: {total: 215, closed: 142, unclosed_delphi_neg: 73}
+    val_split: {total: 73, closed: 48, unclosed_delphi_neg: 25}
+    calibration:
+      strict_pre: {top_k: 2, residual_scale: 0.50, has_trained_depth: true}
+      onset: {top_k: 1, residual_scale: 0.15}
+      router_val_top1: 0.8082
+      delphi_val_auroc: 0.9953
+
+evaluation_splits:
+  dev_calibration_only:
+    - {dataset: openai/gsm8k, split: train, slice: "[0:24]", purpose: sanity_and_threshold_cal}
+    - {dataset: lukaemon/bbh, subtask: tracking_shuffled_objects_5_7, slice: "[0:64]", purpose: dev_cal}
+    - {dataset: evalplus/mbppplus, slice: "[0:104]", purpose: early_dev_only_never_loop_trained}
+    - {dataset: pantheon_pool.jsonl, slice: "unseen tail 24 code_algo + 24 code_swe", purpose: code_dev48_splice_ab}
+  reserved_2x2_n400_32k:
+    - {dataset: HuggingFaceH4/MATH-500, slice: "[0:100]"}
+    - {dataset: openai/gsm8k, split: test, slice: "[0:100]"}
+    - {dataset: lukaemon/bbh, subtask: tracking_shuffled_objects_5_7, slice: "[64:164]"}
+    - {dataset: evalplus/mbppplus, slice: "[104:204]"}
+  official_external_16k:
+    - {dataset: HuggingFaceH4/MATH-500, split: test, count: 500}
+    - {dataset: openai/gsm8k, split: test, count: 1319}
+    - {dataset: Maxwell-Jia/AIME_2024 + MathArena/aime_2025 + MathArena/aime_2026, count: 90}
+    - {dataset: evalplus/humanevalplus, split: test, count: 164}
+    - {dataset: bigcode/humanevalpack, subset: python, mode: HumanEvalFixDocs, count: 164}
+    - {dataset: livecodebench/code_generation_lite, version: release_v6, count: 175}
+    - {dataset: evalplus/mbppplus, split: test, count: 378}
+    - {dataset: TIGER-Lab/MMLU-Pro, split: test, count: 12032}
