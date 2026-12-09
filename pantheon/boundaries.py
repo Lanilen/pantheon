@@ -235,6 +235,155 @@ def classify_boundary(prev_text: str, new_piece: str) -> str | None:
     return None
 
 
+_PROSE_START_PREFIXES = (
+    "Okay", "So ", "So,", "Wait", "Actually", "Let ", "Let'", "Now ", "Now,",
+    "First", "Second", "Third", "Then", "Next", "Finally", "However", "But ",
+    "Note ", "Note:", "Here ", "Here'", "The ", "This ", "That ", "These ",
+    "If the ", "If we ", "If a ", "If it ", "If you ", "For example", "In Python",
+    "We ", "I ", "Another ", "Testing", "Check ", "Checking", "Therefore", "Thus",
+    "Yes", "No,", "No!", "Hmm", "Oops", "Hold ", "Maybe", "Alternatively",
+)
+
+_TOP_DECL_PREFIXES = (
+    "def ", "async def ", "class ", "fn ", "pub fn ", "struct ", "impl ", "enum ",
+    "function ", "async function ", "export function ", "int ", "void ", "double ",
+    "float ", "bool ", "char ", "std::", "public ", "private ", "static ",
+)
+
+_CODE_OPENER_PREFIXES = _TOP_DECL_PREFIXES + (
+    "import ", "from ", "for ", "while ", "if ", "elif ", "else:", "try:", "except",
+    "finally:", "with ", "return", "assert ", "@", "#include", "const ", "let ", "var ",
+    "SELECT ", "CREATE ",
+)
+
+
+class CodeBlockTracker:
+    """Line-level code-block state machine (exact parity with C++ code_block_tracker).
+
+    Tracks fenced (```) and unfenced indented/braced code blocks so BoundaryStack
+    suppresses mid-code rewind targets and pins atomic code_entry / code_exit boundaries.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.in_fence: bool = False
+        self.in_inline: bool = False
+        self.brace_depth: int = 0
+        self.cur_line: str = ""
+        self.entered_code_on_piece: bool = False
+        self.exited_code_on_piece: bool = False
+        self.top_level_decl_on_piece: bool = False
+
+    @property
+    def in_code(self) -> bool:
+        return self.in_fence or self.in_inline
+
+    @staticmethod
+    def _net_braces(s: str) -> int:
+        d = 0
+        in_sq = in_dq = esc = False
+        for ch in s:
+            if esc:
+                esc = False
+                continue
+            if ch == "\\":
+                esc = True
+                continue
+            if ch == "'" and not in_dq:
+                in_sq = not in_sq
+                continue
+            if ch == '"' and not in_sq:
+                in_dq = not in_dq
+                continue
+            if not in_sq and not in_dq:
+                if ch == "{":
+                    d += 1
+                elif ch == "}":
+                    d -= 1
+        return d
+
+    def _finish_line(self, raw: str) -> None:
+        ind = 0
+        for ch in raw:
+            if ch == " ":
+                ind += 1
+            elif ch == "\t":
+                ind += 4
+            else:
+                break
+        t = raw.strip()
+        if t.startswith("```"):
+            if not self.in_fence:
+                self.in_fence = True
+                self.brace_depth = 0
+                self.entered_code_on_piece = True
+            else:
+                self.in_fence = False
+                self.in_inline = False
+                self.brace_depth = 0
+                self.exited_code_on_piece = True
+            return
+        if self.in_fence:
+            if ind == 0 and self.brace_depth == 0 and t.startswith(_TOP_DECL_PREFIXES):
+                self.top_level_decl_on_piece = True
+            self.brace_depth = max(0, self.brace_depth + self._net_braces(t))
+            return
+        if not t:
+            if self.in_inline and self.brace_depth == 0:
+                self.in_inline = False
+                self.exited_code_on_piece = True
+            return
+        prose = t.startswith(_PROSE_START_PREFIXES)
+        decl = (not prose) and t.startswith(_TOP_DECL_PREFIXES)
+        opener = (not prose) and t.startswith(_CODE_OPENER_PREFIXES)
+        if self.in_inline:
+            if ind == 0 and self.brace_depth == 0 and decl:
+                self.top_level_decl_on_piece = True
+                self.brace_depth = max(0, self.brace_depth + self._net_braces(t))
+            elif (
+                ind >= 2
+                or opener
+                or self.brace_depth > 0
+                or t[0] in ("#", ")", "]", "}")
+                or t.startswith("//")
+            ):
+                self.brace_depth = max(0, self.brace_depth + self._net_braces(t))
+            else:
+                self.in_inline = False
+                self.brace_depth = 0
+                self.exited_code_on_piece = True
+        else:
+            if decl or (
+                not prose
+                and t.startswith(("import ", "from ", "for ", "while ", "assert ", "#include"))
+            ):
+                self.in_inline = True
+                self.entered_code_on_piece = True
+                self.brace_depth = max(0, self._net_braces(t))
+
+    def feed_piece(self, piece: str) -> None:
+        self.entered_code_on_piece = False
+        self.exited_code_on_piece = False
+        self.top_level_decl_on_piece = False
+        for ch in piece:
+            if ch == "\n":
+                self._finish_line(self.cur_line)
+                self.cur_line = ""
+            else:
+                self.cur_line += ch
+        if not self.in_fence and not self.in_inline and len(self.cur_line) >= 3:
+            t = self.cur_line.strip()
+            if t.startswith("```") or (not t.startswith(_PROSE_START_PREFIXES) and t.startswith(_TOP_DECL_PREFIXES)):
+                self.entered_code_on_piece = True
+
+    def rebuild(self, pieces: list[str]) -> None:
+        self.reset()
+        for p in pieces:
+            self.feed_piece(p)
+
+
 class BoundaryStack:
     """Bounded stack of thought-unit checkpoints supporting rewind and multi-level escalation."""
 

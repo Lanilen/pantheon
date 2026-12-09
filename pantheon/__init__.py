@@ -1,5 +1,6 @@
 """Pantheon: lightweight online metacognitive supervision for reasoning LLMs."""
 from pantheon.backends import BackendSession, HFBackend, LooperBackend, ModelBackend
+from pantheon.boundaries import BoundaryStack, CodeBlockTracker, ThoughtCheckpoint
 from pantheon.domains import (
     DODEKATHEON_DOMAINS,
     DODEKATHEON_GODS,
@@ -33,6 +34,10 @@ __all__ = [
     "EffortPreset",
     "EFFORT_PRESETS",
     "generate",
+    # Structural boundary tracking
+    "CodeBlockTracker",
+    "BoundaryStack",
+    "ThoughtCheckpoint",
     # Pluggable backends
     "ModelBackend",
     "BackendSession",
