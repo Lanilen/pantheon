@@ -8,6 +8,8 @@ Importantly, this log records **both what worked and what failed**, along with e
 
 ## 1. Chronological Progression (Positives & Adopted Changes)
 
+![2x2 Factorial Accuracy and KV Efficiency](assets/factorial_2x2_and_kv.png)
+
 ### Stage 0 — Baseline Collapse (`Col 1 Pure Base`, `n=400`, `32K`)
 - **Setup:** Stock `Qwen3.5-0.8B` BF16 in official HF thinking mode (`MATH/GSM8K/BBH`: `t=1.0, top_p=0.95, top_k=20, pp=1.5`; `MBPP+`: `t=0.6, pp=0.0`), strict closed-think (`</think>` required), `32,768` token cap on the reserved `n=400` (`4 × 100`) suite (`MATH-500 [0:100]`, `GSM8K test [0:100]`, `BBH [64:164]`, `MBPP+ [104:204]`).
 - **Result:** **`22.75%` macro (`91/400`)** — `MATH-500 7%`, `GSM8K 14%`, `BBH 42%`, `MBPP+ 28%`; only `33.8%` closed, mean KV **`25,240` tokens**.
@@ -89,6 +91,8 @@ Completed Core 6 benchmarks (`14600KF + RTX 4070 Ti`, `1920X + RX Vega`, `1920X 
 ---
 
 ## 2. Clean Negatives: What Was Attempted, Failed, and Rejected (With Methodology)
+
+![Rewind x Temperature Crossover and Code Routing Diagnostic](assets/rewind_thermal_crossover.png)
 
 Recording these explicitly so nobody wastes compute repeating dead ends:
 

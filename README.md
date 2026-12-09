@@ -17,6 +17,8 @@ Evaluated natively in `llama.cpp` Vulkan BF16 (`f16` KV cache, zero expert skipp
 
 ### 1. Reserved `2×2` Factorial & `Col 4 v2` Validation (`n=400`, `32K` Cap)
 
+![2x2 Factorial Accuracy and KV Efficiency](docs/assets/factorial_2x2_and_kv.png)
+
 | Config (`0.8B` Frozen Backbone) | `MATH-500` | `GSM8K` | `BBH` | `MBPP+` | **Macro (`400`)** | Closed | Mean KV |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | *Ref: Base `2K` Non-Think* | `26%` | `42%` | `34%` | `26%` | `32.00%` | — | `1,020` |
@@ -57,6 +59,8 @@ See [`docs/EXPERIMENT_LOGLINE.md`](docs/EXPERIMENT_LOGLINE.md) for the full chro
 ---
 
 ## Architecture Overview
+
+![Pantheon v2 + Delphi Architecture](docs/assets/pantheon_architecture.png)
 
 ```text
 Prompt prelude anchor ──► 12-Way Prompt Router (once per sequence)

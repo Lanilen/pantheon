@@ -6,6 +6,8 @@ This document explains how Pantheon detects dead-end branches, selects safe rewi
 
 ## 1. Two-Stage Backtrack Detection & Crystallization Window
 
+![Two-Stage Crystallization, KV Excision & GDN Carryover](assets/rewind_crystallization_timeline.png)
+
 Single-token lexical triggers (`"Wait"`) fire far too often on benign self-checks, while purely neural triggers without confirmation risk interrupting productive reasoning. Pantheon uses a **2-stage state machine** (`pantheon/engine.py` and `llama-pantheon.cpp`):
 
 ```text
@@ -70,6 +72,8 @@ $$\tilde{S}_{\ell, h} = (1 - \alpha_{\ell, h})\, S^{(t_0)}_{\ell, h} + \alpha_{\
 ---
 
 ## 4. Dynamic Rewind-Triggered Temperature Escalation
+
+![Rewind x Temperature Crossover and Code Routing Diagnostic](assets/rewind_thermal_crossover.png)
 
 Controlled `n=400` temperature sweeps revealed a sharp **Rewind × Temperature Crossover**:
 - On clean traces (`rw = 0` or `rw = 1`), any static heating (`t = 0.4` / `0.6`) **degrades exact arithmetic & state tracking by `-12 to -18 pp`**.

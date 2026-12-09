@@ -11,6 +11,8 @@ During `<think>...</think>` generation, Pantheon reads internal activations, nex
 
 ## High-Level Signal Flow
 
+![Pantheon v2 + Delphi Architecture](assets/pantheon_architecture.png)
+
 ```text
 Prompt prelude hidden state h_anchor (layer ~1/3 depth, once per sequence)
       │
