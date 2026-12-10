@@ -164,7 +164,7 @@ def fig_architecture() -> None:
 def fig_factorial_and_kv() -> None:
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.2), dpi=200, gridspec_kw={"width_ratios": [1.35, 1.0]})
 
-    suites = ["MATH-500", "GSM8K", "BBH", "MBPP+", "Macro\n(n=400)"]
+    suites = ["MATH-500", "GSM8K", "BBH-TSO", "MBPP+", "Macro\n(n=400)"]
     x = np.arange(len(suites))
     w = 0.16
 

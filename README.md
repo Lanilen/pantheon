@@ -19,7 +19,7 @@ Evaluated natively in `llama.cpp` Vulkan BF16 (`f16` KV cache, zero expert skipp
 
 ![2x2 Factorial Accuracy and KV Efficiency](docs/assets/factorial_2x2_and_kv.png)
 
-| Config (`0.8B` Frozen Backbone) | `MATH-500` | `GSM8K` | `BBH` | `MBPP+` | **Macro (`400`)** | Closed | Mean KV |
+| Config (`0.8B` Frozen Backbone) | `MATH-500` | `GSM8K` | `BBH-TSO`\* | `MBPP+` | **Macro (`400`)** | Closed | Mean KV |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | *Ref: Base `2K` Non-Think* | `26%` | `42%` | `34%` | `26%` | `32.00%` | — | `1,020` |
 | **Col 1: Stock Base (`32K` think)** | `7%` | `14%` | `42%` | `28%` | `22.75%` | `33.8%` | `25,240` |
@@ -29,7 +29,8 @@ Evaluated natively in `llama.cpp` Vulkan BF16 (`f16` KV cache, zero expert skipp
 | **Col 4 v2: `+Loop + Pantheon v2` Prod** (`step2` + `code-splice-only`) | **`44%`** | **`64%`** | **`61%`** | `25%` | **`48.50%`** (`+25.75 pp`) | `80.5%` | **`6,860`** (`-73%`) |
 
 - **Rewind Thermal Law replicated out-of-sample (`n=400`):** `rw=0..1` stays strictly greedy (`0` net loss on `rw=1`), while stuck multi-rewind chains (`rw >= 2`, `n=86`) jump **`+5.8 pp`** (`41.9% → 47.7%`, `+10 wins / -5 losses`).
-- **Massive context & KV compression:** `BBH` hits **`61%` at `545` average KV tokens (`100%` closed)**; `GSM8K` hits **`64%` at `2,326` KV (`-21.4%` vs `t=0.0`)**.
+- **Massive context & KV compression:** `BBH-TSO` (`tracking_shuffled_objects` 5 & 7, `[64:164]`) hits **`61%` at `545` average KV tokens (`100%` closed)**; `GSM8K` hits **`64%` at `2,326` KV (`-21.4%` vs `t=0.0`)**.
+  *(\*`BBH-TSO` is the 100-item `tracking_shuffled_objects` 5 & 7 subset; full 27-subtask `BBH (6,511)` runs separately on `v2.1` with official `lm-eval` `bbh_cot_zeroshot` scoring.)*
 
 ### 2. Official Zero-Overlap External Leaderboards (`Col 4 v2`, `16K` Cap — Core 6 Complete)
 

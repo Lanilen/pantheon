@@ -257,8 +257,10 @@ def train_prompt_router(
     pan: PantheonMoE,
     domain_trains: list[tuple[int, list[dict]]],
     *,
+    domain_vals: list[tuple[int, list[dict]]] | None = None,
     steps: int = 60,
     lr: float = 5e-3,
+    weight_decay: float = 1e-2,
     device: str = "cuda",
 ) -> None:
     """Train the lightweight prompt-anchor domain router with experts frozen."""
@@ -271,16 +273,39 @@ def train_prompt_router(
     for p in pan.router.parameters():
         p.requires_grad_(True)
 
-    opt = torch.optim.AdamW([pan.router_norm, *pan.router.parameters()], lr=lr, weight_decay=1e-2)
+    opt = torch.optim.AdamW([pan.router_norm, *pan.router.parameters()], lr=lr, weight_decay=weight_decay)
     pairs = [(t["prompt_anchor"], dom_idx) for dom_idx, trs in domain_trains for t in trs]
     xs = torch.stack([x for x, _ in pairs]).to(device)
     ys = torch.tensor([y for _, y in pairs], dtype=torch.long, device=device)
+
+    val_xs = val_ys = None
+    if domain_vals:
+        vpairs = [(t["prompt_anchor"], dom_idx) for dom_idx, trs in domain_vals for t in trs]
+        if vpairs:
+            val_xs = torch.stack([x for x, _ in vpairs]).to(device)
+            val_ys = torch.tensor([y for _, y in vpairs], dtype=torch.long, device=device)
+
+    best_acc = -1.0
+    best_state = None
     for _ in range(steps):
         opt.zero_grad(set_to_none=True)
         normed = xs.float() * torch.rsqrt(xs.float().pow(2).mean(-1, keepdim=True) + 1e-5) * pan.router_norm
         loss = F.cross_entropy(pan.router(normed), ys)
         loss.backward()
         opt.step()
+        if val_xs is not None:
+            with torch.no_grad():
+                acc = float((pan.route(val_xs).argmax(-1) == val_ys).float().mean().item())
+            if acc >= best_acc:
+                best_acc = acc
+                best_state = (
+                    pan.router_norm.detach().cpu().clone(),
+                    {k: v.detach().cpu().clone() for k, v in pan.router.state_dict().items()},
+                )
+    if best_state is not None:
+        with torch.no_grad():
+            pan.router_norm.copy_(best_state[0].to(device))
+            pan.router.load_state_dict({k: v.to(device) for k, v in best_state[1].items()})
 
 
 def _slice_done_traces(
@@ -407,6 +432,7 @@ def train_pantheon_bundle(
     domain_traces: dict[str, list[dict]],
     out_dir: str | Path,
     *,
+    router_anchors: dict[str, list[dict]] | None = None,
     val_frac: float = 0.25,
     epochs_olympus: int = 16,
     epochs_spec: int = 12,
@@ -499,15 +525,30 @@ def train_pantheon_bundle(
         pan = PantheonMoE(
             experts, top_k=min(2, len(names)), shared_expert=olympus, residual_scale=train_residual_scale
         ).to(device)
-        train_prompt_router(pan, [(i, dom_tr[n]) for i, n in enumerate(names)], device=device)
-        pan.eval()
-
-        # Router held-out accuracy
-        val_xs = torch.stack([tr["prompt_anchor"] for n in names for tr in dom_va[n]]).to(device)
-        val_ys = torch.tensor([i for i, n in enumerate(names) for _ in dom_va[n]], dtype=torch.long, device=device)
-        with torch.no_grad():
-            r_probs = pan.route(val_xs)
-            r_top1 = float((r_probs.argmax(-1) == val_ys).float().mean().item())
+        if router_anchors is not None:
+            r_tr_list = []
+            r_va_list = []
+            for i, n in enumerate(names):
+                anchors = list(router_anchors[n])
+                # Deterministic interleaved 80/20 split preserves stratum mix (e.g. prose + docstring/bugfix)
+                a_va = [a for idx, a in enumerate(anchors) if idx % 5 == 0]
+                a_tr = [a for idx, a in enumerate(anchors) if idx % 5 != 0]
+                r_tr_list.append((i, a_tr))
+                r_va_list.append((i, a_va))
+            train_prompt_router(pan, r_tr_list, domain_vals=r_va_list, steps=200, lr=5e-3, weight_decay=2e-2, device=device)
+            pan.eval()
+            val_xs = torch.stack([tr["prompt_anchor"] for _, trs in r_va_list for tr in trs]).to(device)
+            val_ys = torch.tensor([i for i, trs in r_va_list for _ in trs], dtype=torch.long, device=device)
+            with torch.no_grad():
+                r_top1 = float((pan.route(val_xs).argmax(-1) == val_ys).float().mean().item())
+        else:
+            train_prompt_router(pan, [(i, dom_tr[n]) for i, n in enumerate(names)], device=device)
+            pan.eval()
+            val_xs = torch.stack([tr["prompt_anchor"] for n in names for tr in dom_va[n]]).to(device)
+            val_ys = torch.tensor([i for i, n in enumerate(names) for _ in dom_va[n]], dtype=torch.long, device=device)
+            with torch.no_grad():
+                r_probs = pan.route(val_xs)
+                r_top1 = float((r_probs.argmax(-1) == val_ys).float().mean().item())
 
         if auto_calibrate:
             best_tk, best_sc, pan_all = calibrate_pantheon(pan, all_va, target, device=device)

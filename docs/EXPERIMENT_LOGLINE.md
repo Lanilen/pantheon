@@ -11,7 +11,7 @@ Importantly, this log records **both what worked and what failed**, along with e
 ![2x2 Factorial Accuracy and KV Efficiency](assets/factorial_2x2_and_kv.png)
 
 ### Stage 0 — Baseline Collapse (`Col 1 Pure Base`, `n=400`, `32K`)
-- **Setup:** Stock `Qwen3.5-0.8B` BF16 in official HF thinking mode (`MATH/GSM8K/BBH`: `t=1.0, top_p=0.95, top_k=20, pp=1.5`; `MBPP+`: `t=0.6, pp=0.0`), strict closed-think (`</think>` required), `32,768` token cap on the reserved `n=400` (`4 × 100`) suite (`MATH-500 [0:100]`, `GSM8K test [0:100]`, `BBH [64:164]`, `MBPP+ [104:204]`).
+- **Setup:** Stock `Qwen3.5-0.8B` BF16 in official HF thinking mode (`MATH/GSM8K/BBH-TSO`: `t=1.0, top_p=0.95, top_k=20, pp=1.5`; `MBPP+`: `t=0.6, pp=0.0`), strict closed-think (`</think>` required), `32,768` token cap on the reserved `n=400` (`4 × 100`) suite (`MATH-500 [0:100]`, `GSM8K test [0:100]`, `BBH-TSO [64:164]` (`tracking_shuffled_objects` 5 & 7), `MBPP+ [104:204]`).
 - **Result:** **`22.75%` macro (`91/400`)** — `MATH-500 7%`, `GSM8K 14%`, `BBH 42%`, `MBPP+ 28%`; only `33.8%` closed, mean KV **`25,240` tokens**.
 - **Worse than `2K` non-thinking (`32.00%`, `128/400`, `1,020` KV):** Stock `0.8B` traps itself in severe `<think>` repetition doomloops (`90%` unclosed on `MATH-500`).
 - **External parity check:** Independent H200 vLLM benchmarks of stock `Qwen3.5-0.8B` (`32K`) report `7.9%` `MATH-500` and `13.8%` `GSM8K`, matching our Vulkan BF16 `Col 1` (`7.0%` / `14.0%`) within `0.2–0.9 pp`.
@@ -67,7 +67,7 @@ Importantly, this log records **both what worked and what failed**, along with e
 - **Result — New All-Time High Macro Score (`48.50%`, `194/400`):**
   - **`MATH-500`:** **`44%`** (`+1 pp`, tied ATH; `+5/-4` paired)
   - **`GSM8K`:** **`64%`** (**`+2 pp`**, new ATH; `94%` cl; **`-21.4%` KV** `2,961 → 2,326`)
-  - **`BBH`:** **`61%`** (**`+2 pp`**, new ATH; **`100%` cl**; **`-36.9%` KV** `863 → 545`; `+2/-0` paired)
+  - **`BBH-TSO`:** **`61%`** (**`+2 pp`**, new ATH; **`100%` cl**; **`-36.9%` KV** `863 → 545`; `+2/-0` paired)
   - **`MBPP+`:** `25%` (`-1 pp` vs Ti `26%`; `code_splice` was `+1/-1` neutral; `-1` was `rw=0` cross-GPU tie-break noise)
 - **Out-of-Sample Proof of the Rewind Thermal Law (`n=400` paired vs `Col 4 t=0.0`):**
   - `base rw=0` (`n=253`): `48.2% → 47.8%` (`+3/-4`, net `-1`)
@@ -130,6 +130,6 @@ Three clear limitations remain in this prototype — **none are fundamental to t
 - **If thinking, does substantially better:** `+25.75 pp` macro over raw `32K` thinking (`22.75% → 48.50%`), `3.5–7×` on `LiveCodeBench v6`, beating both stock and weight-edited WSP on `HumanEval+`.
 - **Trails specialized single-domain fine-tunes while staying general & plug-in:** Zero backbone weights touched (`20.7 MiB` sidecars), trivially scalable to larger backbones (`9B`+) without full-model retraining or checkpoint redistribution.
 - **Cannot conjure knowledge the frozen backbone lacks:** Cleanly bounded by `AIME` (`0%`) and the `0.8B` `MATH-500` ceiling (`42.4%`).
-- **Delivers massive context & KV cache savings in every regime:** `-74%` KV vs raw thinking base, `3.3×` shorter than WSP on `MATH-500`, `545` tokens on `61%` `BBH` (`100%` closed).
+- **Delivers massive context & KV cache savings in every regime:** `-74%` KV vs raw thinking base, `3.3×` shorter than WSP on `MATH-500`, `545` tokens on `61%` `BBH-TSO` (`100%` closed).
 
 The core thesis — **rewinding KV to excise polluting branches while carrying residual context forward through the GDN recurrent state** — delivers a consistent, clean signal without the forgetfulness of naive truncation or the stuck looping of append-only thinking.
