@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from pantheon import BoundaryStack, CodeBlockTracker, Expert, ExpertConfig, PantheonMoE
+from pantheon.boundaries import detect_strict_contradiction
 from pantheon.export_gguf import export_pantheon_gguf
 
 
@@ -56,6 +57,11 @@ class TestCodeBlockTracker(unittest.TestCase):
         tr2.rebuild(pieces)
         self.assertEqual(tr.in_code, tr2.in_code)
         self.assertEqual(tr.brace_depth, tr2.brace_depth)
+
+    def test_bug_word_does_not_trigger_strict_contradiction(self) -> None:
+        self.assertIsNone(detect_strict_contradiction("The function separate_paren_groups has a subtle bug. Let me find and fix it."))
+        self.assertIsNone(detect_strict_contradiction("Let's verify that the original bug is now resolved."))
+        self.assertIsNotNone(detect_strict_contradiction("Wait, no, that's wrong — the loop skips index 0."))
 
     def test_braced_c_family_block_tracks_brace_depth(self) -> None:
         tr = CodeBlockTracker()

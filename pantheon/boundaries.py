@@ -34,7 +34,7 @@ CONTRADICTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("actually_no", re.compile(r"\bactually[,\s]+(?:no|wait|that'?s|it'?s\s+not|we\s+need|i\s+(?:made|missed|forgot|misread))", re.IGNORECASE)),
     ("no_wait", re.compile(r"(?:^|\n|[.!?]\s+)no[,!]\s+(?:wait|that|actually|it)\b", re.IGNORECASE)),
     ("wrong_realization", re.compile(r"\b(?:that'?s|this\s+is|that\s+is)\s+(?:not\s+(?:quite\s+)?right|wrong|incorrect|impossible|a\s+mistake|backwards)\b", re.IGNORECASE)),
-    ("mistake_word", re.compile(r"\b(?:oops|my\s+bad|i\s+made\s+a\s+mistake|i\s+misread|i\s+miscalculated|contradiction|bug)\b", re.IGNORECASE)),
+    ("mistake_word", re.compile(r"\b(?:oops|my\s+bad|i\s+made\s+a\s+mistake|i\s+misread|i\s+miscalculated|contradiction)\b", re.IGNORECASE)),
     ("doesnt_work", re.compile(r"\b(?:doesn'?t|does\s+not|won'?t|cannot|can'?t)\s+(?:work|match|make\s+sense|hold|satisfy|handle)\b", re.IGNORECASE)),
     ("hold_on", re.compile(r"\bhold\s+on\b", re.IGNORECASE)),
 )
