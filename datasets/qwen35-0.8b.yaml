@@ -96,6 +96,30 @@ training_corpora:
       router_val_top1: 0.8082
       delphi_val_auroc: 0.9953
 
+  pantheon_v2_1_router_and_harvest:
+    seed: 20261211
+    gsm8k_train_used: 0
+    surviving_eval_overlaps: 0
+    router_pool_total: 3567
+    router_composition:
+      artemis_code_algo: "110 Dolci prose + 130 AceCode docstring/bare/assert_tdd + 90 pre-2024 TACO stdin/functional = 330"
+      hephaestus_code_swe: "150 Nemotron Code + 87 AceCode bugfix_docstring/bugfix_doc_assert = 237 (router anchors only; excluded from trace labeling)"
+      other_10_domains: "300 prompts/domain from pantheon_pool.jsonl (~16.7% generic system prompt to prevent system-header shortcuts)"
+    trace_harvest_addition:
+      artemis_aug: "24 stratified traces (8 docstring_fenced + 8 docstring_bare + 8 spec_assert_tdd) appended to v2 features (total 312 traces)"
+    calibration:
+      strict_pre: {auroc: 0.9428, depth_acc: 0.7533, top_k: 1, residual_scale: 0.30, has_trained_depth: true}
+      onset: {auroc: 0.9909}
+      router_val_top1: 0.9230
+      delphi_val_auroc: 0.9957
+      target_routing_diag:
+        humaneval_plus_164: "164/164 artemis (100.0%)"
+        humanevalpack_164: "164/164 hephaestus (100.0%)"
+        lcb_v6_175: "175/175 artemis (100.0%)"
+        mbpp_plus_100: "98/100 artemis (98.0%)"
+        gsm8k_100_zeroshot: "92/100 apollo (92.0%)"
+        bbh_tso_100: "100/100 athena (100.0%)"
+
 evaluation_splits:
   dev_calibration_only:
     - {dataset: openai/gsm8k, split: train, slice: "[0:24]", purpose: sanity_and_threshold_cal}
@@ -115,4 +139,5 @@ evaluation_splits:
     - {dataset: bigcode/humanevalpack, subset: python, mode: HumanEvalFixDocs, count: 164}
     - {dataset: livecodebench/code_generation_lite, version: release_v6, count: 175}
     - {dataset: evalplus/mbppplus, split: test, count: 378}
-    - {dataset: TIGER-Lab/MMLU-Pro, split: test, count: 12032}
+    - {dataset: TIGER-Lab/MMLU-Pro, split: test, count: 12032, cap: "8K chunks + 59-item 16K fairness rerun"}
+    - {dataset: SaylorTwift/bbh, suite: lm-eval bbh_cot_zeroshot (27 subtasks), split: test, count: 6511, cap: "8K chunks + 3-item 16K fairness rerun"}

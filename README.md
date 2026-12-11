@@ -30,20 +30,25 @@ Evaluated natively in `llama.cpp` Vulkan BF16 (`f16` KV cache, zero expert skipp
 
 - **Rewind Thermal Law replicated out-of-sample (`n=400`):** `rw=0..1` stays strictly greedy (`0` net loss on `rw=1`), while stuck multi-rewind chains (`rw >= 2`, `n=86`) jump **`+5.8 pp`** (`41.9% → 47.7%`, `+10 wins / -5 losses`).
 - **Massive context & KV compression:** `BBH-TSO` (`tracking_shuffled_objects` 5 & 7, `[64:164]`) hits **`61%` at `545` average KV tokens (`100%` closed)**; `GSM8K` hits **`64%` at `2,326` KV (`-21.4%` vs `t=0.0`)**.
-  *(\*`BBH-TSO` is the 100-item `tracking_shuffled_objects` 5 & 7 subset; full 27-subtask `BBH (6,511)` runs separately on `v2.1` with official `lm-eval` `bbh_cot_zeroshot` scoring.)*
+  *(\*`BBH-TSO` is the 100-item `tracking_shuffled_objects` 5 & 7 subset; full 27-subtask `BBH (6,511)` is reported in Table 2 below using official `lm-eval` `bbh_cot_zeroshot` scoring.)*
 
-### 2. Official Zero-Overlap External Leaderboards (`Col 4 v2`, `16K` Cap — Core 6 Complete)
+### 2. Official Zero-Overlap External Leaderboards (All 9 Complete)
 
-*(Cap sensitivity audit across `1,200` `32K` traces confirmed **`0` correct answers lost at `16K`** while cutting compute `-45%`. Full `MBPP+ (378)`, `MMLU-Pro (12,032)`, and `v2.1` code-router refresh in progress.)*
+*(Cap sensitivity audit across `1,200` `32K` traces confirmed **`0` correct answers lost at `16K`** while cutting compute `-45%`. `MMLU-Pro` and full `BBH` ran in `8K` chunks with a full `16K` fairness rerun on every non-doomloop `8K` cap hit — `59` items on `MMLU-Pro` and `3` on `BBH` — matching full `16K` accuracy.)*
 
-| Official Benchmark (`16K` Cap) | **Frozen `0.8B` + Col 4 v2** | Stock `0.8B` Reference | Closed | Avg KV | Notes |
+| Official Benchmark | **Frozen `0.8B` + This Kit** | Stock `0.8B` Reference | Closed | Avg KV | Notes |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **`MATH-500` (`500`)** | **`42.40%`** (`212/500`) | `7.9%` think / `43.4%` non-think | `63.0%` | `6,633` | `3.3×` shorter than WSP (`21.7K`); `[0:100]` `47%` |
-| **`GSM8K test` (`1,319`)** | **`59.29%`** (`782/1,319`) | `13.8%` think / `42%` non-think | `92.4%` | `1,643` | **100% zero-shot** (`0` `gsm8k_train` used!) |
-| **`LiveCodeBench v6` (`175`)** | **`7.43%`** (`13/175`) | `1%–2%` | `18.3%` | `13,514` | **`3.5×–7×` stock**; **`30.2%` on Easy** (`13/43`) |
-| **`HumanEval+` (`164`, EvalPlus)** | **`23.17%`** (`38/164`) | `14.0%` think / `16.0%` non-think / `22.7%` WSP | `65.2%` | `6,091` | Beats stock & WSP *despite `99.4%` OOD misrouting to `athena`*; `rw <= 1` hits `40.0%` |
-| **`HumanEvalPack` (`164`, Fix-Py)** | `12.20%` (`20/164`) | — | `29.9%` | `11,268` | Natural A/B: `artemis` **`21.9%`** (`2.23×`) vs misrouted `athena` `9.8%` |
-| **`AIME 24/25/26` (`90`)** | `0.00%` (`0/90`) | `~0%` | `16.7%` | `13,563` | Clean `0.8B` capacity ceiling (`0` premature closures) |
+| **`MATH-500` (`500`, `16K`)** | **`42.40%`** (`212/500`) | `7.9%` think / `17.0%`¹ / `43.4%` NT | `63.0%` | `6,633` | Beats stock `Qwen3.5-2B` (`30.8%`); `3.3×` shorter than WSP (`21.7K`) |
+| **`GSM8K test` (`1,319`, `16K`)** | **`59.29%`** (`782/1,319`) | `13.8%` think / `34.95%`¹ | `92.4%` | `1,643` | **100% zero-shot** (`0` `gsm8k_train` used); beats stock `Qwen3.5-2B` (`58.98%`) |
+| **`BBH` (`6,511`, 27 subtasks, `v2.1`)** | **`47.26%`** micro (`47.73%` macro) | — | `80.9%` | `1,938` | Official `lm-eval` `bbh_cot_zeroshot`; `multistep_arith` `92.4%`, `bool_expr` `84.4%`, `penguins` `80.1%` |
+| **`MMLU-Pro` (`12,032`)** | **`32.41%`** (`3,899/12,032`) | `29.7%`² | `68.3%` | `3,620` | **`+2.71 pp` over stock**; `biology` `52.0%`, `math` `45.0%`, `chem` `39.9%` |
+| **`MBPP` / `MBPP+` (`378`, `16K`)** | **`29.37%`** / **`24.87%`** | `17.40%` / `24.07%`¹ | `65.9%` | `6,128` | Beats stock `0.8B` on both & stock `2B` on MBPP (`23.4%`); `97.4%` `artemis` |
+| **`HumanEval` / `HumanEval+` (`164`, `16K`)** | **`25.00%`** / **`23.17%`** (`v2`)<br>`17.68%` EvalPlus (`v2.1`) | `14.0%` think / `20.73%`¹ / `22.7%` WSP | `65.2%` (`v2`)<br>`51.2%` (`v2.1`) | `6,091` (`v2`)<br>`8,531` (`v2.1`) | **Mixed-skill ablation:** `v2` (`athena`) & `v2.1` (`100% artemis`) have disjoint wins (`16` vs `7`, union **`27.4%`**) |
+| **`HumanEvalPack` (`164`, Fix-Py, `16K`)** | `12.20%` (`v2`) / **`12.20%`** (`v2.1`) | — | `29.9%` (`v2`)<br>`23.8%` (`v2.1`) | `11,268` (`v2`)<br>`12,670` (`v2.1`) | Exact tie (`20/164`) with symmetric disjoint wins (`6` `v2`-only vs `6` `v2.1`-only, union **`15.85%`**) |
+| **`LiveCodeBench v6` (`175`, `16K`)** | **`7.43%`** (`v2` & `v2.1`) | `1%–2%` | `18.3%` (`v2`)<br>`16.0%` (`v2.1`) | `13,514` (`v2`)<br>`13,956` (`v2.1`) | **`3.5×–7×` stock**; **`30.2%` on Easy** (`13/43`) in both `v2` and `v2.1` |
+| **`AIME 24/25/26` (`90`, `16K`)** | `0.00%` (`0/90`) | `~0%` | `16.7%` | `13,563` | Clean `0.8B` capacity ceiling (`0` premature closures) |
+
+*(References: `¹` [arXiv:2609.20751 Table 2](https://arxiv.org/abs/2609.20751); `²` official `Qwen3.5-0.8B` model card.)*
 
 ---
 
@@ -51,7 +56,7 @@ Evaluated natively in `llama.cpp` Vulkan BF16 (`f16` KV cache, zero expert skipp
 
 - **Core Thesis:** Excising polluting reasoning branches from KV while carrying residual corrective context through the recurrent GDN state produces strong accuracy gains in thinking mode with dramatic KV/context compression — as a general, zero-weight-edit plug-in sidecar that scales cleanly across model sizes (`0.8B → 9B+`).
 - **Known Prototype Limitations (all data-structuring / training-regime, not fundamental):**
-  1. **Pre-selected a priori domains** rather than clustering traces empirically by branching type and length (causing OOD prompt-format misrouting on docstring code prompts).
+  1. **Pre-selected a priori domains & single-god prompt routing:** Fixing `v2.1` routing to `100%` `artemis`/`hephaestus` on `0.8B` code benchmarks revealed disjoint hits and misses on mixed logic+code tasks (`HumanEval+`: `16` `athena`-only vs `7` `artemis`-only; `HumanEvalPack`: `6` vs `6`), because unlike `9B` (`85.98%` `HumanEval+`, `92.68%` `HumanEvalPack`), `0.8B` still needs logic-phase rewinding before emitting code. Two clean paths resolve this without altering single-turn benchmarks: finer-grained intra-trace phase separation in data/training, or multi-round production pipelines (`athena` planning → `artemis`/`hephaestus` coding).
   2. **Post-hoc code-block splicing** (`--code-splice-only`) rather than code-native grammatical rewind units baked into training.
   3. **Post-hoc rewind temperature escalation** (`step2 + 1.5× cooloff`), a blunt attractor-escape lever that is a clear net positive (`+5.8 pp` on `rw >= 2`) but trades off a small number of clean greedy traces.
 

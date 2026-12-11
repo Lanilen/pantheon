@@ -276,36 +276,37 @@ def fig_thermal_and_code() -> None:
     ax1.set_title("A. Rewind × Temperature Crossover (n=400 Paired)", fontsize=11.2, fontweight="bold", pad=10)
     ax1.legend(loc="lower right", fontsize=8.1, frameon=True, facecolor=PANEL, edgecolor=BORDER)
 
-    # Panel B: Official Code Routing Diagnostic (HumanEval+ & HumanEvalPack)
+    # Panel B: Mixed-Skill Code Routing Ablation (v2 Athena vs v2.1 Artemis/Hephaestus)
     labels = [
         "HE+ Stock\n(Think)",
-        "HE+ Stock\n(No-Think)",
         "HE+ WSP\n(Edited)",
-        "HE+ Ours\n(v2, 99% athena)",
-        "HE+ Ours\n(rw ≤ 1)",
-        "HEPack\nathena (misr.)",
-        "HEPack\nartemis (ok)",
+        "HE+ v2\n(athena)",
+        "HE+ v2.1\n(artemis)",
+        "HE+ Union\n(disjoint)",
+        "HEPack v2\n(mixed)",
+        "HEPack v2.1\n(hephaest.)",
+        "HEPack\nUnion",
     ]
-    vals = [14.0, 16.0, 22.7, 23.17, 40.0, 9.8, 21.9]
-    cols = [SLATE, SLATE, AMBER, BLUE, TEAL, RED, GREEN]
+    vals = [14.0, 22.7, 23.17, 17.68, 27.44, 12.20, 12.20, 15.85]
+    cols = [SLATE, AMBER, BLUE, PURPLE, TEAL, BLUE, PURPLE, GREEN]
 
     x2 = np.arange(len(labels))
     bars2 = ax2.bar(x2, vals, width=0.62, color=cols, edgecolor="white", linewidth=0.7)
     ax2.axvline(4.5, color=BORDER, linestyle="--", linewidth=1.2)
-    ax2.text(2.0, 44.5, "HumanEval+ (EvalPlus, n=164)", ha="center", fontsize=8.8, fontweight="bold", color=BLUE)
-    ax2.text(5.5, 44.5, "HumanEvalPack\nNatural A/B", ha="center", fontsize=8.5, fontweight="bold", color=GREEN)
+    ax2.text(2.0, 31.2, "HumanEval+ (EvalPlus, n=164)", ha="center", fontsize=8.8, fontweight="bold", color=BLUE)
+    ax2.text(6.0, 31.2, "HumanEvalPack\n(n=164)", ha="center", fontsize=8.5, fontweight="bold", color=GREEN)
 
     for b, v, c in zip(bars2, vals, cols):
-        ax2.text(b.get_x() + b.get_width() / 2, v + 0.9, f"{v:.1f}%",
-                 ha="center", va="bottom", fontsize=8.2, fontweight="bold", color=c)
+        ax2.text(b.get_x() + b.get_width() / 2, v + 0.65, f"{v:.1f}%",
+                 ha="center", va="bottom", fontsize=7.9, fontweight="bold", color=c)
 
     ax2.set_xticks(x2)
-    ax2.set_xticklabels(labels, fontsize=7.6, fontweight="bold")
+    ax2.set_xticklabels(labels, fontsize=7.2, fontweight="bold")
     ax2.set_ylabel("Pass@1 Accuracy (%)", fontsize=9.8, fontweight="bold")
-    ax2.set_ylim(0, 49)
+    ax2.set_ylim(0, 35)
     ax2.grid(axis="y", linestyle="--", alpha=0.35, color=BORDER)
     ax2.set_axisbelow(True)
-    ax2.set_title("B. Official Code Results & Router Impact (16K)", fontsize=11.2, fontweight="bold", pad=10)
+    ax2.set_title("B. Mixed-Skill Code Routing: v2 vs v2.1 (16K)", fontsize=11.2, fontweight="bold", pad=10)
 
     fig.tight_layout(pad=1.0)
     fig.savefig(OUT_DIR / "rewind_thermal_crossover.png", dpi=200)

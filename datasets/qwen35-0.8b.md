@@ -53,11 +53,13 @@ Built with deterministic `70% / 30%` prompt-hash splitting into two **zero-overl
 
 ---
 
-## 3. Pantheon v2 + Delphi Harvest & Training (`0.8B`)
+## 3. Pantheon v2 & v2.1 + Delphi Harvest & Training (`0.8B`)
 
-- **Source:** Exclusively `pantheon_pool.jsonl` (`5,200` prompts) — strictly disjoint from `loop_train_traces.jsonl` and all evaluation benchmarks.
-- **Harvested Dataset (`bundle_shared_gdn_v2_baldepth`):** `288` full internal-state traces split **`215` train / `73` val** (`142` closed + `73` unclosed hard negatives in train; `48` closed + `25` unclosed hard negatives in val).
-- **Trained Components:** `strict_pre` MoE (with class-balanced 3-class `head_depth`), `onset` MoE, 12-way prompt router (`80.8%` val top-1), `Delphi` convergence oracle (`0.9953` val AUROC), and `GDNHeadGates` (`18 × 16 = 288` params).
+- **v2 (`bundle_shared_gdn_v2_baldepth`):** Exclusively `pantheon_pool.jsonl` (`5,200` prompts) — `288` full internal-state traces split **`215` train / `73` val** (`142` closed + `73` unclosed hard negatives in train; `48` closed + `25` unclosed hard negatives in val). 12-way router val top-1 **`80.82%`**, `Delphi` val AUROC **`0.9953`**, `GDNHeadGates` (`18 × 16 = 288` params).
+- **v2.1 (`bundle_shared_gdn_v2_1`, `qwen35-0.8b-pantheon-v2_1.gguf`):**
+  - **Expanded 12-way router (`3,567` prompts, `0` `gsm8k_train`, `0` eval overlap):** `artemis` (`110` Dolci prose + `130` AceCode docstring/bare/TDD + `90` pre-2024 `TACO-verified` competitive stdin/starter = `330`), `hephaestus` (`150` Nemotron Code + `87` AceCode bug-fix = `237`, router anchors only), plus `300`/domain across the remaining 10 domains from `pantheon_pool.jsonl` (with ~`16.7%` generic system headers to prevent system-token shortcuts).
+  - **Harvest addition:** `24` stratified `artemis_aug` docstring/TDD traces (`8` fenced + `8` bare + `8` assert-TDD) appended to `v2`'s `288` traces (`312` total).
+  - **Metrics:** Router held-out top-1 **`80.82% → 92.30%` (`+11.48 pp`)**, `strict_pre` AUROC `0.9428` (`depth_acc` **`75.33%`**), `onset` AUROC **`0.9909`**, `Delphi` AUROC **`0.9957`**, and **`100.0%`** target routing on `HumanEval+` (`artemis`), `HumanEvalPack` (`hephaestus`), and `LCB v6` (`artemis`).
 
 ---
 
@@ -73,11 +75,12 @@ Built with deterministic `70% / 30%` prompt-hash splitting into two **zero-overl
 | | `openai/gsm8k` (`test`) | `[0:100]` | 100% untouched (zero-shot). |
 | | `lukaemon/bbh` (`tracking_shuffled_objects_{5,7}`) | `[64:164]` | Strictly held-out slice. |
 | | `evalplus/mbppplus` | `[104:204]` | Strictly held-out slice. |
-| **Official External Leaderboards (`16K`, `14,822` items)** | `HuggingFaceH4/MATH-500` | Full `500` | 100% zero-overlap. |
+| **Official External Leaderboards (`21,333` items across 9 benchmarks)** | `HuggingFaceH4/MATH-500` | Full `500` | 100% zero-overlap. |
 | | `openai/gsm8k` (`test`) | Full `1,319` | 100% zero-overlap (and zero `gsm8k_train`!). |
 | | `Maxwell-Jia/AIME_2024`, `MathArena/aime_2025`, `MathArena/aime_2026` | Full `30 + 30 + 30 = 90` | 100% zero-overlap. |
-| | `evalplus/humanevalplus` | Full `164` | 100% zero-overlap. |
-| | `bigcode/humanevalpack` (`python` HumanEvalFixDocs) | Full `164` | 100% zero-overlap. |
-| | `livecodebench/code_generation_lite` (`release_v6`) | Full `175` | 100% zero-overlap. |
+| | `evalplus/humanevalplus` | Full `164` | 100% zero-overlap (`v2` & `v2.1`). |
+| | `bigcode/humanevalpack` (`python` HumanEvalFixDocs) | Full `164` | 100% zero-overlap (`v2` & `v2.1`). |
+| | `livecodebench/code_generation_lite` (`release_v6`) | Full `175` | 100% zero-overlap (`v2` & `v2.1`). |
 | | `evalplus/mbppplus` | Full `378` | Evaluated separately (note `[0:104]` early dev disclosure). |
-| | `TIGER-Lab/MMLU-Pro` (`test`) | Full `12,032` | 100% zero-overlap. |
+| | `TIGER-Lab/MMLU-Pro` (`test`) | Full `12,032` | 100% zero-overlap (`8K` chunks + `59`-item `16K` fairness rerun). |
+| | `SaylorTwift/bbh` (`lm-eval` `bbh_cot_zeroshot`, 27 subtasks) | Full `6,511` | 100% zero-overlap (`v2.1`; `8K` chunks + `3`-item `16K` fairness rerun). |

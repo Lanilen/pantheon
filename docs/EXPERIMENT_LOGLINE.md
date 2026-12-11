@@ -79,14 +79,29 @@ Importantly, this log records **both what worked and what failed**, along with e
 - **Result:** **`0 / 1,200` correct items lost at `16K` (or even `8K`!)** — longest correct trace across all `1,200` runs was `2,623` KV tokens (`3,504` `total_fwd`); longest closed trace (right or wrong) was `7,270` KV tokens. Every trace exceeding `8K` was an unrecoverable doomloop.
 - **Adopted:** **`16K` (`16,384` max new tokens, `-c 20480`)** for official external leaderboards (`-45%` total compute, `1.8×` faster, zero accuracy loss).
 
-### Stage 9 — Official External `16K` Leaderboard Suite (`Col 4 v2`, In Progress)
-Completed Core 6 benchmarks (`14600KF + RTX 4070 Ti`, `1920X + RX Vega`, `1920X + RX 480`; `MBPP+ (378)` & `MMLU-Pro (12,032)` running):
-- **`MATH-500` (`500`):** **`42.40%` (`212/500`)** (`63.0%` cl, `6,633` KV — `3.3×` shorter than WSP `21.7K`; `[0:100]` `47%` with `math_verify`; L1 `72.1%`, L2 `61.1%`, L3 `58.1%`, L4 `33.6%`, L5 `16.4%`). `100%` of the `185` unclosed items were verbatim loops (`87.6%`), circular loops (`2.7%`), or incrementing brute-force counters (`9.7%`).
-- **`GSM8K test` (`1,319`):** **`59.29%` (`782/1,319`)** (`92.4%` cl, `1,643` KV — **100% zero-shot transfer**, zero `gsm8k_train` used in any adapter training!).
-- **`LiveCodeBench v6` (`175`):** **`7.43%` (`13/175`)**, **`30.2%` on Easy (`13/43`)** — **`3.5×–7×` over stock `Qwen3.5-0.8B` (`1–2%`)**.
-- **`HumanEval+` (`164`, full EvalPlus):** **`23.17%` (`38/164`)** (base HumanEval `25.0%`) — **beats stock `0.8B` (`14.0%` think / `16.0%` non-think) AND weight-edited WSP (`22.7%`) despite `99.4%` OOD misrouting to `athena`!**
-- **`HumanEvalPack` (`164`, HumanEvalFix-Python):** `12.20%` (`20/164`) overall, with a **`2.23×` natural A/B** between correctly routed `artemis` (**`21.9%`, `37.5%` cl**) vs misrouted `athena` (`9.8%`, `28.0%` cl).
-- **`AIME 24/25/26` (`90`):** `0.00%` (`0/90`) — clean `0.8B` capacity ceiling (`83.3%` doomloops, `16.7%` clean non-premature closures with wrong answers).
+### Stage 9 — Complete Official External Leaderboard Suite (`Col 4 v2`, 8 Benchmarks)
+All 8 original external leaderboards completed across `14600KF + RTX 4070 Ti`, `1920X + RX Vega`, and `1920X + RX 480`:
+- **`MATH-500` (`500`, `16K`):** **`42.40%` (`212/500`)** (`63.0%` cl, `6,633` KV — beats stock `Qwen3.5-2B` `30.8%` and is `3.3×` shorter than WSP `21.7K`; `[0:100]` `47%` with `math_verify`; L1 `72.1%`, L2 `61.1%`, L3 `58.1%`, L4 `33.6%`, L5 `16.4%`). `100%` of the `185` unclosed items were verbatim loops (`87.6%`), circular loops (`2.7%`), or incrementing counters (`9.7%`).
+- **`GSM8K test` (`1,319`, `16K`):** **`59.29%` (`782/1,319`)** (`92.4%` cl, `1,643` KV — **100% zero-shot transfer**, zero `gsm8k_train` used; beats stock `Qwen3.5-2B` `58.98%`).
+- **`MMLU-Pro` (`12,032`, `8K` chunks + `59`-item `16K` fairness rerun):** **`32.41%` (`3,899/12,032`)** (**`+2.71 pp`** over stock `Qwen3.5-0.8B` `29.7%`, `68.33%` cl, `3,620` avg KV). Auditing all `2,961` unclosed `8K` items showed `98.0%` were verbatim/counter loops; rerunning all `59` non-loop candidates at `16K` closed `6` and added `+3` correct (`+0.03 pp`). Top categories: `biology` `52.02%`, `math` `45.00%`, `chemistry` `39.93%`, `physics` `39.03%`, `psychology` `38.10%`, `economics` `37.68%`, `business` `36.88%`.
+- **`MBPP` / `MBPP+` (`378`, `16K`):** **`29.37%` (`111/378`)** base / **`24.87%` (`94/378`)** EvalPlus (`65.9%` cl, `6,128` KV, `78` splices, `97.4%` `artemis`) — beats stock `0.8B` on both (`17.40%` / `24.07%`) and stock `2B` on MBPP (`23.40%`).
+- **`LiveCodeBench v6` (`175`, `16K`):** **`7.43%` (`13/175`)**, **`30.2%` on Easy (`13/43`)** — **`3.5×–7×` over stock `Qwen3.5-0.8B` (`1–2%`)**.
+- **`HumanEval+` (`164`, `16K`, EvalPlus):** **`23.17%` (`38/164`)** (base `25.00%`) — beats stock `0.8B` (`14.0%` think / `16.0%` non-think) and weight-edited WSP (`22.7%`), while routing `99.4%` (`163/164`) to `athena`.
+- **`HumanEvalPack` (`164`, `16K`, HumanEvalFix-Python):** `12.20%` (`20/164`) overall (`80.5%` `athena`, `19.5%` `artemis`).
+- **`AIME 24/25/26` (`90`, `16K`):** `0.00%` (`0/90`) — clean `0.8B` capacity ceiling (`83.3%` doomloops, `16.7%` clean closures with wrong answers).
+
+### Stage 10 — `Pantheon v2.1` Router Refresh, Bare-`\bbug\b` Fix & Full 27-Subtask `BBH` (`6,511`)
+- **Upgrade (`14.9 min` on `14600KF + RTX 4070 Ti`, same `10.69 MiB` GGUF, `0` `gsm8k_train`, `0` eval overlap):**
+  - Expanded 12-way router training to **`3,567` decontaminated prompt anchors** (`pantheon_pool.jsonl` + `130` `artemis_aug` docstring/bare/TDD + `90` pre-2024 `TACO-verified` competitive stdin/starter + `87` `hephaestus_aug` bug-fix, with balanced ~`17%` system-header rate across non-code domains) + harvested `24` `artemis_aug` traces (`hephaestus_aug` kept router-only).
+  - Removed bare `|bug` from `CONTRADICTION_PATTERNS` and C++ `detect_strict_contradiction` / `is_benign_design_question` (`86.0%` of `HumanEvalPack` traces mention `"bug"` when paraphrasing the prompt) and enabled `-march=native` + `OpenMP` on `llama-pantheon.cpp` (`145–155 fwd/s` on RTX 4070 Ti).
+  - **Metrics (`v2 → v2.1`):** 12-way router held-out top-1 **`80.82% → 92.30%` (`+11.48 pp`)**, `strict_pre` AUROC `0.9428` (`depth_acc` **`75.33%`**), `onset` AUROC **`0.9909`**, `Delphi` AUROC **`0.9957`**. Target routing jumped to **`100.0%`** on `HumanEval+` (`164/164` `artemis`), **`100.0%`** on `HumanEvalPack` (`164/164` `hephaestus`), **`100.0%`** on `LCB v6` (`175/175` `artemis`), `98%` on `MBPP+`, and `92%` on zero-shot `GSM8K`.
+- **Full 27-Subtask `BBH` (`6,511 / 6,511`, official `lm-eval` `bbh_cot_zeroshot`, `8K` + `3`-item `16K` fairness rerun where `0/3` closed):**
+  - **`47.26%` micro (`3,077/6,511`) / `47.73%` 27-subtask macro**, **`80.9%` closed**, **`1,938` mean KV tokens**!
+  - Standouts on a frozen `0.8B` backbone: `multistep_arithmetic_two` **`92.40%`** (`602` KV), `boolean_expressions` **`84.40%`** (`671` KV), `penguins_in_a_table` **`80.14%`** (`520` KV), `logical_deduction_three_objects` **`70.80%`** (`431` KV), `object_counting` **`67.20%`** (`246` KV), `tracking_shuffled_objects_seven` **`65.60%`**, `tracking_shuffled_objects_five` **`65.20%`**, `navigate` **`64.00%`**, `web_of_lies` **`61.20%`**.
+- **Code Re-Eval (`v2` vs `v2.1` — Mixed-Skill Diagnostic, see N11 below):**
+  - `HumanEval+` (`164`): `23.17%` (`v2`, `athena`) → `17.68%` (`v2.1`, `100% artemis`) — disjoint paired wins **`16` `athena`-only vs `7` `artemis`-only** (union **`45/164 = 27.4%`**).
+  - `HumanEvalPack` (`164`): `12.20%` (`v2`) → **`12.20%`** (`v2.1`, `100% hephaestus`, `0.0` heat) — exact tie with symmetric disjoint wins **`6` `v2`-only vs `6` `v2.1`-only** (union **`26/164 = 15.85%`**).
+  - `LiveCodeBench v6` (`175`): `7.43%` (`v2`) → **`7.43%`** (`v2.1`, `100% artemis`, `0.0` heat) — exact tie (`13/43 = 30.2%` Easy, `12` both / `1` vs `1`).
 
 ---
 
@@ -108,6 +123,7 @@ Recording these explicitly so nobody wastes compute repeating dead ends:
 | **N8** | **OOD Code Prompt Routing (Docstrings & Bug-Fix Blocks in `v2`)** | Official `16K` runs on `HumanEval+` (`164`) and `HumanEvalPack` (`164`) using `v2` router trained only on prose-style coding prompts. | `163/164` (`99.4%`) of `HumanEval+` and `132/164` (`80.5%`) of `HumanEvalPack` misrouted to `athena` (`eff_max_rw = 8`, zero `--code-splice-only` protection). On `HumanEval+`, `rw <= 1` passed **`40.0%` (`20/50`)** while `rw >= 2` crashed to **`15.8%` (`18/114`)**; on `HumanEvalPack`, `artemis` passed **`21.9%`** vs `athena` **`9.8%`**. Directly motivated the `v2.1` decontaminated docstring/bug-fix router augmentation. |
 | **N9** | **Bug-Fix Prompts in Trace-Level `hephaestus` Labeling** | Audited `9B` `v2.1` code-aug trace harvesting on bug-fix prompts (`"Find and fix the bug..."`). | Lexical `CONTRADICTION_PATTERNS` (`\bbug\b`) fired false-positive backtrack labels whenever the model described the prompt's bug instead of its own mistake. Fix: include bug-fix prompts in **router anchor training** only, while keeping trace-level `hephaestus` supervision on clean synthesis traces. |
 | **N10** | **Cross-GPU Greedy Tie-Break Sensitivity on Tiny `n=24` Slices** | Compared identical greedy `t=0.0` runs on NVIDIA Vulkan (`cooperative_matrix2`) vs AMD RADV (`RX Vega` / `R9700`). | Small `n=24` slices exhibit `~±2` item tie-break flips across Vulkan GPU vendors at greedy `t=0.0`. All small dev ablations must run **same-GPU**; cross-GPU comparisons are only valid on `n >= 100` sets. |
+| **N11** | **Prompt-Level Single-God Routing on Mixed-Skill `0.8B` Code Benchmarks (`v2.1` vs `v2`)** | Re-ran `HumanEval+`, `HumanEvalPack`, and `LCB v6` (`16K`) after `v2.1` fixed code routing to `100%` `artemis`/`hephaestus` + bare-`bug` fix. | Unlike **`9B`** (which jumped to `85.98%` `HumanEval+` and `92.68%` `HumanEvalPack` because it carries pre-code planning solo), **`0.8B` frequently enters pre-code prose loops before writing code**. Suppressing pre-code rewinds via `--code-splice-only` caused disjoint hits/misses: `HumanEval+` (`16` `athena`-only wins where `14/16` went unclosed under `artemis`, vs `7` `artemis`-only wins rescuing `15K+` thrash; union **`27.4%`**) and `HumanEvalPack` (`6` vs `6`, union **`15.85%`**). Proves single-god prompt routing is too coarse for mixed logic+code workloads at `0.8B` scale; both `v2` and `v2.1` are reported transparently. |
 
 ---
 
@@ -115,9 +131,10 @@ Recording these explicitly so nobody wastes compute repeating dead ends:
 
 Three clear limitations remain in this prototype — **none are fundamental to the mechanism; all three are data-structuring and training-regime issues**:
 
-1. **Pre-Selected Domains (A Priori Taxonomy):**
-   - The 12 Dodekatheon domains were chosen a priori by expected topic similarity rather than discovered empirically from trace behavior.
-   - A stronger next generation should use a broader corpus clustered by *how stray branching thoughts behave in type and length* so each domain owns genuinely unified rewind units (for example, `LiveCodeBench` Easy math/logic word puzzles benefited from prose rewinds `32.4%` vs `28.6%`, while `HumanEval+` inline Python drafting was hurt by them — two opposite branching regimes grouped under one surface "code" label).
+1. **Pre-Selected Domains & Single-God Prompt Routing (A Priori Taxonomy):**
+   - The 12 Dodekatheon domains were chosen a priori by expected topic similarity and assigned once per prompt rather than dynamically per reasoning phase.
+   - Our `v2` (`athena` logic) vs `v2.1` (`artemis`/`hephaestus` code) paired ablations on `0.8B` provide direct empirical evidence of this ceiling on mixed-skill tasks (`HumanEval+`: `16` `athena`-only vs `7` `artemis`-only; `HumanEvalPack`: `6` vs `6`): `0.8B` is not strong enough to carry pre-code algorithmic planning unaided when `artemis` disables prose rewinds, whereas `9B` is.
+   - Two clean paths address mixed workloads without altering standard single-turn benchmarks: (a) **intra-trace data/training structure** separating *logic-phase* and *code-phase* rewind units dynamically so code blocks are guarded while pre-code logic rewinds stay active, or (b) **multi-round / agentic production pipelines** where `athena` solves the algorithmic logic first and `artemis`/`hephaestus` synthesizes or repairs the code in a second pass.
 2. **Code Rewinds (Post-Hoc Structural Patch):**
    - Deferred code-block splicing (`--code-splice-only --code-strict-guard`) was engineered post-training to accommodate how `Qwen3.5` drafts incremental code refinements inside `<think>` using the same discourse cues as prose backtracking.
    - A native code-domain solution requires code-specific lexical/grammatical rewind units baked directly into data preparation and training.
