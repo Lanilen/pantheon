@@ -45,7 +45,7 @@ Every Pantheon expert consumes the same architecture-agnostic per-step observati
 
 | Feature Group | Dimension | Description |
 | :--- | :---: | :--- |
-| Hidden state `h_t` | `d_model` | Monitored layer activation (~2/3 depth; layer `15` on `0.8B`, layer `21` on `9B`). |
+| Hidden state `h_t` | `d_model` | Monitored layer activation (~2/3 depth; layer `15` on `0.8B`, layer `19` on `9B`). |
 | Local velocity `h_t - h_{t-1}` | `d_model` | Step-to-step representation shift. |
 | Unit drift `h_t - h_{t0}` | `d_model` | Drift relative to the active thought-unit checkpoint `t0`. |
 | Recurrent state features `state_feats` | `4 × N_linear` (`0` on pure-KV) | Per linear-attention/GDN layer summary: `[log_norm, delta_norm, cos_prev, drift_t0]` (`72` floats for 18 GDN layers on `0.8B`, `96` floats for 24 GDN layers on `9B`). |
@@ -74,7 +74,7 @@ Default calibrated mixture weights on `Qwen3.5-0.8B` (`v2`):
 
 ### 3. Canonical 12-Domain Dodekatheon (`pantheon/domains.py`)
 
-Prompt routing runs **once** after prompt prefill using the prelude hidden vector `h_anchor` (layer `7` on `0.8B`, layer `10` on `9B`).
+Prompt routing runs **once** after prompt prefill using the prelude hidden vector `h_anchor` (layer `7` on `0.8B`, layer `11` on `9B`).
 
 | Expert | Domain Key | Scope | Default Rewind Policy (`v2`) |
 | :--- | :--- | :--- | :--- |
