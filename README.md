@@ -48,7 +48,7 @@ Evaluated natively in `llama.cpp` Vulkan BF16 (`f16` KV cache, zero expert skipp
 | **`LiveCodeBench v6` (`175`, `16K`)** | **`7.43%`** (`v2` & `v2.1`) | `1%–2%` | `18.3%` (`v2`)<br>`16.0%` (`v2.1`) | `13,514` (`v2`)<br>`13,956` (`v2.1`) | **`3.5×–7×` stock**; **`30.2%` on Easy** (`13/43`) in both `v2` and `v2.1` |
 | **`AIME 24/25/26` (`90`, `16K`)** | `0.00%` (`0/90`) | `~0%` | `16.7%` | `13,563` | Clean `0.8B` capacity ceiling (`0` premature closures) |
 
-*(References: `¹` [arXiv:2609.20751 Table 2](https://arxiv.org/abs/2609.20751); `²` official `Qwen3.5-0.8B` model card **non-thinking** score. `\*`Note on `MMLU-Pro`: our run is strictly 0-shot pass@1 across all `12,032` items with strict `</think>` closure; a clean 0-shot thinking baseline for stock `0.8B` is unclear — the HF model card lists `42.3%` under Thinking without specifying shot count, sampling/aggregation, or split coverage, while independent studies like [Weight Space Programming](https://www.freecodecamp.org/news/weight-space-programming-explained/) document severe long-thinking collapse on stock `0.8B`. Full 14-domain breakdown in [`docs/EXPERIMENT_LOGLINE.md`](docs/EXPERIMENT_LOGLINE.md).)*
+*(References: `¹` [arXiv:2609.20751 Table 2](https://arxiv.org/abs/2609.20751); `²` official `Qwen3.5-0.8B` model card **non-thinking** score. `\*`Note on `MMLU-Pro`: standard `MMLU-Pro` is officially **5-shot CoT**, whereas our run is strictly **0-shot pass@1** across all `12,032` items with strict `</think>` closure — so it is not directly comparable to 5-shot thinking figures like the HF card's `42.3%`. Full 14-domain breakdown in [`docs/EXPERIMENT_LOGLINE.md`](docs/EXPERIMENT_LOGLINE.md).)*
 
 ---
 
