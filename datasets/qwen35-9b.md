@@ -51,6 +51,19 @@ To eliminate OOD misrouting of docstring-completion (`HumanEval+`), bug-fix (`Hu
 
 ---
 
+## 3b. `768 GDNHeadGates` & Surgical `Pantheon v2.2` Router Refit (`TACO-verified`)
+
+Two targeted upgrades sit on top of `v2.1` to produce the final release GGUF (`qwen35-9b-pantheon-v2_2-gates-p45.gguf`, `34.26 MiB`, `547` tensors, `pre_thr = 0.45 / onset_thr = 0.50`):
+
+1. **Per-Head GDN Carryover Gates (`24 × 32 = 768` params):** Learned per-head norm-preserving blend gates trained on held-out `9B` rewind trajectories (`val_best_nll = 0.7429`, outperforming all fixed blend scalars: `hard_0.00 = 1.1116`, `u_0.50 = 0.9148`, `u_0.85 = 0.7841`, `full_1.00 = 0.7454`; mean `α = 0.602`, range `0.016–0.986`).
+2. **Surgical `Olympus v2.2` Competitive-Coding Router Refit (`scripts/refit_router_v22_9b.py`):**
+   - **Why:** `v2.1` routed `169/175` `LiveCodeBench v6` competitive programming prompts to `athena` (only `4` to `artemis`). Re-training from scratch on `0.8B`'s math-olympiad-only pool flipped `GSM8K`/`MATH-500` on `9B`.
+   - **Recipe:** Warm-start from `v2.1`'s trained router on `3,579` anchors (`v2.1`'s pool + **`90` decontaminated pre-2024 `likaixin/TACO-verified` competitive coding prompts** — `50` stdin/stdout + `40` functional starter-code from `pool9b.jsonl` — added to `artemis`), L2-anchored at `λ = 10.0` to `v2.1` (`lr = 1e-3`, `120` steps).
+   - **Result:** Held-out router top-1 reached **`97.91%`** (`n_val = 716`, `100%` recall on `artemis`/`hephaestus`/`demeter`/`hestia`/`hermes`). Only the **`6` decoupled `float32` router tensors** (`strict_pre/onset` `router_norm`, `router.weight`, `router.bias`) were patched in the GGUF while all **`541` remaining tensors stayed bit-exact frozen**.
+   - **9-Suite Routing Audit (`v2.1 → v2.2`):** `LiveCodeBench v6` jumped `4/175 → 175/175 artemis (100.0%)` with **`0` routing flips (`0.0%`)** across `HumanEval+` (`164`), `HumanEvalFix` (`164`), `MBPP+` (`378`), `GSM8K` (`200`), `MATH-500` (`200`), and `AIME 24/25/26` (`90`).
+
+---
+
 ## 4. 9B Evaluation Battery (`eval9b.py`)
 
 All 11 evaluation sets remain **100% strictly held out** from `pool9b`, `pantheon_pool.jsonl`, and `v2.1` augmentations:
