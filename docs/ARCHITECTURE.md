@@ -1,6 +1,6 @@
 # Pantheon Architecture
 
-Pantheon is a plug-in, L3-cache-resident online metacognitive supervision layer (~`170K–350K` active parameters per step; `10.69 MiB` total GGUF sidecar on `Qwen3.5-0.8B`) that operates on top of a **100% frozen** reasoning LLM.
+Pantheon is a plug-in, L3-cache-resident online metacognitive supervision layer that operates on top of a **100% frozen** reasoning LLM. On `Qwen3.5-0.8B`, the complete GGUF sidecar is `10.69 MiB` with `~170K–350K` active parameters per step.
 
 During `<think>...</think>` generation, Pantheon reads internal activations, next-token uncertainty, and (for hybrid linear-attention/GDN models) compressed recurrent-state dynamics to drive two orthogonal mechanisms:
 
@@ -110,7 +110,7 @@ On hybrid Gated DeltaNet models (like `Qwen3.5`), `GDNHeadGates` stores a tiny l
 
 ## Zero-Dependency GGUF v3 Sidecar Format (`pantheon/export_gguf.py`)
 
-`export_pantheon_gguf()` packs an entire trained bundle (`strict_pre/`, `onset/`, `delphi.safetensors`, optional `gdn_gates.safetensors`, domain metadata, thresholds, and empirical think quantiles) into a single self-contained **GGUF v3** file readable directly by `llama.cpp` (`llama-pantheon`):
+`export_pantheon_gguf()` packs an entire trained bundle into a single self-contained **GGUF v3** file readable directly by `llama.cpp` (`llama-pantheon`). Each exported file bundles `strict_pre/`, `onset/`, `delphi.safetensors`, optional `gdn_gates.safetensors`, domain metadata, thresholds, and empirical think quantiles:
 
 - **Metadata keys (`pantheon.*`):** `anchor_layer`, `monitor_layer`, `d_model`, `gdn_dim`, `domains`, `pre.top_k`, `pre.residual_scale`, `pre.threshold`, `onset.top_k`, `onset.residual_scale`, `onset.threshold`, `delphi.threshold_{low,medium,high}`, `domain_max_rewinds`, `domain_min_think`, `domain_max_depth`.
 - **Tensor layout:** F16C L3-resident weight matrices (`pre.olympus.*`, `pre.experts.<god>.*`, `pre.router.*`, `onset.*`, `delphi.*`, `gdn_gates.*`).

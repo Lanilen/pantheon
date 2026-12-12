@@ -46,7 +46,7 @@ Trace analysis of `Qwen3.5-0.8B` coding generations revealed three structural fa
 
 ### Code-Aware Fix (`pantheon/boundaries.py` & `llama-pantheon.cpp`)
 
-`CodeBlockTracker` tracks both fenced (`` ``` ``) and unfenced indented/braced code blocks (`def`, `class`, `fn`, `struct`, `int`, `import`, `for`, `while`, brace depth ignoring string literals, and prose-start transitions) at the line level:
+`CodeBlockTracker` tracks both fenced (`` ``` ``) and unfenced indented or braced code blocks at the line level, detecting `def`, `class`, `fn`, `struct`, `int`, `import`, `for`, `while`, brace depth (ignoring string literals), and prose-start transitions:
 
 - **Typed Checkpoints:** Every checkpoint pushed to `BoundaryStack` is tagged (`CP_PROSE_PARA`, `CP_CODE_ENTRY`, `CP_CODE_EXIT`, `CP_TOP_DECL`).
 - **Zero Mid-Code Landings:** While `tracker.in_code` is true, interior newlines are suppressed (`mid_code_suppressed` telemetry). Checkpoints only land at atomic block boundaries (`code_entry` or `code_exit`).
@@ -107,4 +107,4 @@ Across the reserved `n=400` validation suite, this schedule averaged only **`134
 `Delphi` runs strictly inside `<think>` once `generated_tokens >= domain_min_think`:
 - When $P_{\text{Delphi}}(t) \ge \tau_{\text{effort}}$ for `3` consecutive tokens, Pantheon arms a clean closure and injects `</think>\n\n` at the next line/paragraph boundary.
 - Default `effort` presets (`pantheon/engine.py`): `low` (aggressive compression), `medium` (balanced production default), `high` (conservative closure).
-- **Important finding on `Delphi` semantics:** Diagnostic logging of `close_delphi_prob` proved that Delphi detects *syntactic/structural wrap-up readiness* (saturating at `0.94–0.99` on `100%` of natural `</think>` closures, right or wrong), **not** factual correctness. On `Col 4` (`+Loop`), Delphi closures outperformed Loop-only `85/158` vs `77/158` (`+8` items) while slashing KV **`-81%`** (`865` vs `4,592` tok) on the exact same `158` items.
+- **Important finding on `Delphi` semantics:** Diagnostic logging of `close_delphi_prob` proved that Delphi detects *syntactic/structural wrap-up readiness* — **not** factual correctness — saturating at `0.94–0.99` on `100%` of natural `</think>` closures, right or wrong. On `Col 4` (`+Loop`), Delphi closures outperformed Loop-only `85/158` vs `77/158` (`+8` items) while slashing KV **`-81%`** (`865` vs `4,592` tok) on the exact same `158` items.

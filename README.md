@@ -1,6 +1,6 @@
 # Pantheon
 
-**Pantheon** is a lightweight (~`170K–350K` active parameters per step, `10.69 MiB` GGUF v3 sidecar on `0.8B`, L3-cache resident) online metacognitive supervision layer for reasoning LLMs — operating on top of a **100% frozen backbone** with zero base-weight modifications.
+**Pantheon** is a lightweight, L3-cache-resident online metacognitive supervision layer for reasoning LLMs, operating on top of a **100% frozen backbone** with zero base-weight modifications. On `Qwen3.5-0.8B`, it ships as a `10.69 MiB` GGUF v3 sidecar with `~170K–350K` active parameters per step.
 
 During `<think>...</think>` generation, Pantheon reads internal activations, thought-boundary drift, next-token uncertainty, and (on hybrid linear-attention/GDN models like `Qwen3.5`) compressed recurrent state dynamics (`288 B/token` on GPU) to provide two capabilities:
 
@@ -34,7 +34,7 @@ Evaluated natively in `llama.cpp` Vulkan BF16 (`f16` KV cache, zero expert skipp
 
 ### 2. Official Zero-Overlap External Leaderboards (All 9 Complete)
 
-*(Cap sensitivity audit across `1,200` `32K` traces confirmed **`0` correct answers lost at `16K`** while cutting compute `-45%`. `MMLU-Pro` and full `BBH` ran in `8K` chunks with a full `16K` fairness rerun on every non-doomloop `8K` cap hit — `59` items on `MMLU-Pro` and `3` on `BBH` — matching full `16K` accuracy.)*
+*Cap sensitivity audit across `1,200` `32K` traces confirmed **`0` correct answers lost at `16K`** while cutting compute `-45%`. `MMLU-Pro` and full `BBH` ran in `8K` chunks with a full `16K` fairness rerun on every non-doomloop `8K` cap hit (`59` items on `MMLU-Pro`, `3` on `BBH`), matching full `16K` accuracy.*
 
 | Official Benchmark | **Frozen `0.8B` + This Kit** | Stock `0.8B` Reference | Closed | Avg KV | Notes |
 | :--- | :---: | :---: | :---: | :---: | :--- |
