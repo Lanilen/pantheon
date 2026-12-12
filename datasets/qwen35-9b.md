@@ -69,7 +69,7 @@ Two targeted upgrades sit on top of `v2.1` to produce the final release GGUF (`q
 All 11 evaluation sets remain **100% strictly held out** from `pool9b`, `pantheon_pool.jsonl`, and `v2.1` augmentations:
 - `AIME 2024` (`30`), `AIME 2025` (`30`), `AIME 2026` (`30`)
 - `MATH-500` (`500`), `GSM8K test` (`1,319`)
-- `HumanEval+` (`164`), `HumanEvalPack` (`164`), `MBPP+` (`378`), `LiveCodeBench v6` (`175`)
+- `HumanEval+` (`164`), `HumanEvalPack` (`164`), `MBPP+` (`378`), `LiveCodeBench v6` (`test6.jsonl`, Jan–Apr 2025, `175` newest `v6` items)
 - `MMLU-Pro` (stratified `500` canary + full `12,032`)
 - `LongBench-v2` (long-context stress evaluation)
 - `GPQA Diamond` (`198`, strictly quarantined during decontamination and evaluation)

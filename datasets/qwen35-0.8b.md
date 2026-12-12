@@ -80,7 +80,7 @@ Built with deterministic `70% / 30%` prompt-hash splitting into two **zero-overl
 | | `Maxwell-Jia/AIME_2024`, `MathArena/aime_2025`, `MathArena/aime_2026` | Full `30 + 30 + 30 = 90` | 100% zero-overlap. |
 | | `evalplus/humanevalplus` | Full `164` | 100% zero-overlap (`v2` & `v2.1`). |
 | | `bigcode/humanevalpack` (`python` HumanEvalFixDocs) | Full `164` | 100% zero-overlap (`v2` & `v2.1`). |
-| | `livecodebench/code_generation_lite` (`release_v6`) | Full `175` | 100% zero-overlap (`v2` & `v2.1`). |
+| | `livecodebench/code_generation_lite` (`test6.jsonl`, Jan–Apr 2025) | Full `test6` (`175`) | 100% zero-overlap (`v2` & `v2.1`; newest `v6` shard, `43` Easy / `52` Med / `80` Hard). |
 | | `evalplus/mbppplus` | Full `378` | Evaluated separately (note `[0:104]` early dev disclosure). |
 | | `TIGER-Lab/MMLU-Pro` (`test`) | Full `12,032` | 100% zero-overlap (`8K` chunks + `59`-item `16K` fairness rerun). |
 | | `SaylorTwift/bbh` (`lm-eval` `bbh_cot_zeroshot`, 27 subtasks) | Full `6,511` | 100% zero-overlap (`v2.1`; `8K` chunks + `3`-item `16K` fairness rerun). |
