@@ -1,13 +1,53 @@
 # Pantheon
 
-**Pantheon** is a lightweight, L3-cache-resident online metacognitive supervision layer for reasoning LLMs, operating on top of a **100% frozen backbone** with zero base-weight modifications. On `Qwen3.5-0.8B`, it ships as a `10.69 MiB` GGUF v3 sidecar with `~170K–350K` active parameters per step.
+**A tiny, L3-cache-resident runtime monitor that catches dead-end reasoning branches, rewinds them cleanly out of context, and gives thinking LLMs a continuous effort dial — on top of a 100% frozen model.**
 
-During `<think>...</think>` generation, Pantheon reads internal activations, thought-boundary drift, next-token uncertainty, and (on hybrid linear-attention/GDN models like `Qwen3.5`) compressed recurrent state dynamics (`288 B/token` on GPU) to provide two capabilities:
+---
 
-1. **Pre-Backtrack Detection, Structural Cache Rewind & Recurrent Carryover (`Olympus` + 12-Expert `Dodekatheon` MoE)**
-   - Detects dead-end branches **before** or **at** lexical onset (`"Wait, no..."`, `"Actually, that's wrong..."`), lets the model crystallize its realization (`t1 → t2`), truncates the polluting detour out of the attention KV cache back to a safe structural boundary `t0` (`BoundaryStack` + `CodeBlockTracker`), and carries the corrective residual context forward via norm-preserved GDN recurrent state surgery (`GDNHeadGates`).
-2. **Continuous Thinking-Effort Control (`Delphi` Convergence Oracle)**
-   - Detects when internal reasoning has converged strictly inside `<think>` and cleanly injects `</think>\n\n` at a natural line/paragraph boundary — giving binary thinking models a continuous `low` / `medium` / `high` effort knob.
+## Overview
+
+Pantheon is a plug-in metacognitive supervision layer for reasoning LLMs. It runs alongside an untouched, **100% frozen** backbone — adding zero edits to base weights and requiring no GPU fine-tuning to deploy. On `Qwen3.5-0.8B`, the entire trained sidecar fits in a `10.69 MiB` GGUF v3 file with only `~170K–350K` active parameters per step (`34.26 MiB` on `Qwen3.5-9B`).
+
+Pantheon can run standalone on any thinking model or pair directly with [Looper](https://github.com/Lanilen/looper) (micro-level recurrent depth) inside the [Polaris `llama.cpp` fork (`loop-pantheon-preview`)](https://github.com/Lanilen/llama.cpp/tree/loop-pantheon-preview). On `Qwen3.5-0.8B`, adding Pantheon alone raises reserved 400-problem accuracy by **`+9.25 pp`** (`22.75% → 32.00%`), and the combined Looper + Pantheon stack reaches **`48.50%` (`+25.75 pp`) while shrinking mean KV usage by `−73%`**. The same architecture scales directly to `Qwen3.5-9B`, where the Bicameral stack scores `95.68%` GSM8K, `85.00%` MATH-500, `60.00%` AIME 24/25/26, `86.81%` BBH-27, `85.98%` HumanEval+, and `92.68%` HumanEvalFix in full BF16.
+
+---
+
+## How It Works
+
+Reasoning models think aloud inside `<think>...</think>` — and they have two well-known failure modes:
+
+- **Append-only pollution:** When a model walks down a blind alley, realizes `"Wait, that's wrong..."`, and tries again, the entire failed detour stays behind in the KV cache. Every future token still attends to the mistake, bloating context and often pulling smaller models right back into the same loop.
+- **No effort dial:** Binary thinking modes either skip `<think>` entirely or let the model wander until it decides to stop or hits the token cap.
+
+Pantheon fixes both at inference time using three tiny GRU monitors that watch the model's internal hidden state at every step inside `<think>`:
+
+1. **Pick a domain specialist once per prompt (`12-Way Router` → `Olympus` + `Dodekatheon`).** Right after reading the prompt, a lightweight router inspects the prelude hidden state and selects the most relevant domain specialist from a 12-expert roster (math, competitive coding, debugging, formal logic, etc.). That specialist runs as a small residual delta on top of `Olympus`, an always-on generalist monitor.
+2. **Spot dead ends early — then wait for the realization.** At each generated token, the monitor predicts whether a backtrack is imminent (`strict_pre`), often firing 5–6 tokens *before* the model writes `"Wait, no..."`. Rather than cutting the model off prematurely, Pantheon opens a short **crystallization window** so the model finishes articulating *what* went wrong (`t1 → t2`) and confirms the mistake (`onset` + lexical/substantive checks).
+3. **Erase the failed detour from KV, but remember the lesson.** Once confirmed, Pantheon rewinds the attention KV cache back to a safe structural boundary `t0` — a paragraph break in prose, or a complete function/code block boundary tracked by `CodeBlockTracker` so code is never sliced mid-loop. On hybrid models like `Qwen3.5`, Pantheon does not simply discard what happened during the detour: it transplants a norm-preserved, per-head gated blend (`GDNHeadGates`) of the realization state into the restored Gated DeltaNet recurrent memory. The model drops the polluting tokens while carrying forward the compressed realization of what *not* to repeat.
+4. **Close `</think>` cleanly when reasoning converges (`Delphi`).** Independently of rewinds, a tiny convergence oracle (`Delphi`) watches for the internal signature of a completed proof or answer. Once it confirms convergence above a domain-calibrated floor, it injects a clean `</think>\n\n` at a natural line boundary — giving binary thinking models a continuous `low` / `medium` / `high` effort knob.
+
+![Pantheon v2 + Delphi Architecture](docs/assets/pantheon_architecture.png)
+
+```text
+Prompt prelude anchor ──► 12-Way Prompt Router (once per sequence)
+                                │
+             ┌──────────────────┴──────────────────┐
+             ▼                                     ▼
+     Olympus (shared stem)              Top-k Dodekatheon Specialists
+     171K params (~342 KB FP16)         89K params each (~178 KB FP16)
+     always active                      zero-init residual deltas
+             │                                     │
+             └───────────► logit = Olympus(x) + α · Σ w_e · Expert_e(x)
+                                                   │
+                 ┌─────────────────────────────────┴──────────────────────────────┐
+                 ▼                                                                ▼
+     2-Stage Backtrack Supervisor                                      Delphi Oracle (171K)
+     (strict_pre + onset + depth head)                                 (thinking-effort knob)
+                 │                                                                │
+                 ▼                                                                ▼
+     Structural BoundaryStack + CodeBlockTracker                       Clean </think> closure
+     KV truncate + norm-preserved GDN carryover                        at low / medium / high
+```
 
 ---
 
@@ -64,34 +104,7 @@ See [`docs/EXPERIMENT_LOGLINE.md`](docs/EXPERIMENT_LOGLINE.md) for the full chro
 
 ---
 
-## Architecture Overview
-
-![Pantheon v2 + Delphi Architecture](docs/assets/pantheon_architecture.png)
-
-```text
-Prompt prelude anchor ──► 12-Way Prompt Router (once per sequence)
-                                │
-             ┌──────────────────┴──────────────────┐
-             ▼                                     ▼
-     Olympus (shared stem)              Top-k Dodekatheon Specialists
-     171K params (~342 KB FP16)         89K params each (~178 KB FP16)
-     always active                      zero-init residual deltas
-             │                                     │
-             └───────────► logit = Olympus(x) + α · Σ w_e · Expert_e(x)
-                                                   │
-                 ┌─────────────────────────────────┴──────────────────────────────┐
-                 ▼                                                                ▼
-     2-Stage Backtrack Supervisor                                      Delphi Oracle (171K)
-     (strict_pre + onset + depth head)                                 (thinking-effort knob)
-                 │                                                                │
-                 ▼                                                                ▼
-     Structural BoundaryStack + CodeBlockTracker                       Clean </think> closure
-     KV truncate + norm-preserved GDN carryover                        at low / medium / high
-```
-
----
-
-## Documentation & Dataset Manifests
+## Detailed Documentation & Dataset Manifests
 
 | Document | Contents |
 | :--- | :--- |
@@ -101,7 +114,7 @@ Prompt prelude anchor ──► 12-Way Prompt Router (once per sequence)
 | [`docs/EXPERIMENT_LOGLINE.md`](docs/EXPERIMENT_LOGLINE.md) | Full prototype-to-final empirical logline — **all positives AND all 10 clean negatives (`N1–N10`) with exact methodology & numbers**. |
 | [`datasets/README.md`](datasets/README.md) | 3-way isolation & 13-gram decontamination protocol + upstream license table. |
 | [`datasets/qwen35-0.8b.md`](datasets/qwen35-0.8b.md) ([`.yaml`](datasets/qwen35-0.8b.yaml)) | Exact upstream datasets, shards, quotas, and routing for `Qwen/Qwen3.5-0.8B`. |
-| [`datasets/qwen35-9b.md`](datasets/qwen35-9b.md) ([`.yaml`](datasets/qwen35-9b.yaml)) | Exact upstream datasets, slices, decontamination audit, and `v2.1` augmentation for `Qwen/Qwen3.5-9B`. |
+| [`datasets/qwen35-9b.md`](datasets/qwen35-9b.md) ([`.yaml`](datasets/qwen35-9b.yaml)) | Exact upstream datasets, slices, decontamination audit, and `v2.1`/`v2.2` augmentation for `Qwen/Qwen3.5-9B`. |
 
 ---
 

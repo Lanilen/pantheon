@@ -1,8 +1,22 @@
 # Rewind Engine, Structural Boundaries & Recurrent Carryover
 
+## Overview
+
 This document explains how Pantheon detects dead-end branches, selects safe rewind targets (including code-aware block splicing), transplants recurrent GDN state across a KV rewind, and applies rewind-triggered temperature escalation.
 
+## Plain-English Intuition
+
+When a reasoning model realizes it took a wrong turn inside `<think>`, standard autoregressive decoding can only append more text — leaving the entire failed detour sitting in the KV cache where it continues to distract later attention heads.
+
+Pantheon turns that append-only trace into a clean four-step edit:
+1. **Spot the dead end early, then wait briefly:** When the monitor predicts an imminent backtrack, it waits a few dozen tokens for the model to finish spelling out *why* the path failed (the **crystallization window**).
+2. **Pick a safe landing point:** Pantheon tracks natural paragraph breaks and complete code blocks so it never rewinds into the middle of an indented loop or half-finished function.
+3. **Erase the detour from KV, carry the lesson in memory:** Attention KV tokens from the dead end are truncated cleanly back to the checkpoint `t0`, while on hybrid GDN models a tiny, norm-preserved blend of the realization state is transplanted into the recurrent memory (`GDNHeadGates`) so the model remembers *not* to repeat the mistake.
+4. **Nudge stuck loops gently:** Single rewinds stay strictly greedy (`t = 0`), while repeated back-to-back rewinds (`rw >= 2`) briefly raise temperature to help the model escape a deterministic attractor before cooling back down.
+
 > **Conceptual lens (and an honest caveat):** Append-only `<think>` generation is structurally *monotonic* at the KV-cache level — retracted hypotheses stay in self-attention and keep pulling small models back into loops. Pantheon's KV truncation + GDN carryover can be viewed as a **very lightweight, post-hoc neural approximation of non-monotonic belief revision** (contracting a falsified branch from KV while retaining the negative lesson in recurrent state). This is not rigorous: on an unstructured thinking backbone like `Qwen3.5`, boundary detection and state blending remain heuristic approximations. A genuinely rigorous version requires training a future backbone natively for *structured thinking* with explicit branch and revision markers so rewind boundaries and recurrent blending are exact rather than inferred.
+
+The exact state machine, code-aware boundary rules, GDN surgery equations, and thermal schedule follow below.
 
 ---
 

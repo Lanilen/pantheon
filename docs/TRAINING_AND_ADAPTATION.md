@@ -1,6 +1,17 @@
 # Training, Adaptation & Native `llama.cpp` Runtime
 
-This document covers the end-to-end lifecycle for training a Pantheon v2/v2.1 supervision bundle on a new reasoning model, fast `~2–3.5%` recalibration across checkpoints, and deploying the exported GGUF v3 sidecar in `llama.cpp`.
+## Overview
+
+This document covers the end-to-end lifecycle for training a Pantheon v2/v2.1/v2.2 supervision bundle on a new reasoning model, fast `~2–3.5%` recalibration across checkpoints, and deploying the exported GGUF v3 sidecar in `llama.cpp`.
+
+## How the Lifecycle Works
+
+Because Pantheon never updates a single weight of the base LLM, training is fast and self-supervised:
+1. **Harvest traces** from a strictly benchmark-disjoint prompt pool while recording compressed hidden-state and GDN telemetry alongside automatic backtrack/convergence labels.
+2. **Train the compact sidecar in under a minute** on a single consumer GPU (`Olympus` stem → 12 residual `Dodekatheon` specialists → 12-way prompt router → `Delphi` convergence oracle → auto-calibration).
+3. **Export to a single GGUF v3 file** (`10.69 MiB` on `0.8B`, `34.26 MiB` on `9B`) and run natively alongside stock GGUFs in `llama.cpp` with zero Python runtime dependency.
+
+The full pipeline, recalibration commands, and native Vulkan runtime specs follow below.
 
 ---
 

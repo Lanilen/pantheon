@@ -1,6 +1,8 @@
 __pycache__/
 *.py[cod]
 *$py.class
+*.safetensors
+*.gguf
 *.egg-info/
 dist/
 build/
@@ -8,4 +10,5 @@ build/
 .mypy_cache/
 .ruff_cache/
 .venv/
+.env
 .DS_Store

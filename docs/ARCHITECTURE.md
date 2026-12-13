@@ -1,11 +1,20 @@
 # Pantheon Architecture
 
-Pantheon is a plug-in, L3-cache-resident online metacognitive supervision layer that operates on top of a **100% frozen** reasoning LLM. On `Qwen3.5-0.8B`, the complete GGUF sidecar is `10.69 MiB` with `~170K–350K` active parameters per step.
+## Overview
 
-During `<think>...</think>` generation, Pantheon reads internal activations, next-token uncertainty, and (for hybrid linear-attention/GDN models) compressed recurrent-state dynamics to drive two orthogonal mechanisms:
+Pantheon is a plug-in, L3-cache-resident online metacognitive supervision layer that runs alongside a **100% frozen** reasoning LLM. On `Qwen3.5-0.8B`, the complete GGUF v3 sidecar is `10.69 MiB` with `~170K–350K` active parameters per step (`34.26 MiB` on `Qwen3.5-9B`).
 
-1. **Pre-Backtrack Detection & Cache Rewind (`Olympus` + `Dodekatheon` MoE)** — excises dead-end thought branches from the KV cache back to a structural boundary `t0` while optionally preserving corrective context inside the recurrent GDN state.
-2. **Convergence Control (`Delphi` Oracle)** — detects when internal reasoning is ready to conclude and injects a clean `</think>\n\n` closure at a natural line/paragraph boundary, giving binary thinking models a continuous `low` / `medium` / `high` effort knob.
+## How It Works (Intuition)
+
+Instead of modifying the base model, Pantheon attaches three tiny neural monitors that watch the model's internal hidden state as it thinks inside `<think>...</think>`:
+
+1. **`Olympus` (the generalist)** stays active on every token and learns the universal internal signature of a model about to doubt itself or hit a dead end.
+2. **`Dodekatheon` (12 domain specialists)** adds a small, prompt-routed correction for the specific task at hand — math (`apollo`), coding (`artemis`), debugging (`hephaestus`), logic (`athena`), and eight other domains. A lightweight prompt router chooses the active specialist once after prefill, so per-token cost stays tiny.
+3. **`Delphi` (the convergence oracle)** watches independently for the internal signature of a finished thought and injects `</think>\n\n` at a clean line boundary, giving binary thinking models a continuous `low` / `medium` / `high` effort dial.
+
+On hybrid models like `Qwen3.5`, Pantheon also summarizes the model's Gated DeltaNet recurrent states on GPU into just `288 bytes/token` (`384 bytes/token` on `9B`) so the CPU-resident monitors can see both attention-layer hidden states and recurrent memory dynamics with almost zero overhead.
+
+The detailed signal flow, feature layouts, module specs, and GGUF v3 binary format follow below.
 
 ---
 
