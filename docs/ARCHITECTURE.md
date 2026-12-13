@@ -75,7 +75,9 @@ Every `Expert` (`pantheon/model.py`) is a compact bottlenecked GRU probe:
    - Optional 3-class rewind-depth head (`head_depth`: `hidden → 3`, active on `strict_pre` to choose `depth_back ∈ {0, 1, 2}` units back when trained with `use_depth_head=True`).
 4. **Zero-initialized residual specialists:** Every Dodekatheon specialist initializes its output head to zero so adding or routing a specialist starts strictly equivalent to the shared `Olympus` stem and only emits residual corrections:
 
-$$\text{logit}_t = \text{Olympus}(x_t) + \alpha \sum_{e \in \text{top-}k} w_e \, \text{Expert}_e(x_t)$$
+   ```math
+   \text{logit}_t = \text{Olympus}(x_t) + \alpha \sum_{e \in \text{top-}k} w_e \, \text{Expert}_e(x_t)
+   ```
 
 Default calibrated mixture weights on `Qwen3.5-0.8B` (`v2`):
 - **`strict_pre`:** `top_k = 2`, `residual_scale α = 0.50`

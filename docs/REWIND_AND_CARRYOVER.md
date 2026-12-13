@@ -78,9 +78,11 @@ When committing a rewind from `t2` back to `t0`:
 
 1. **Attention KV Cache:** Hard-truncated to `abs_seq_len(t0)`. All polluting tokens in `(t0, t2]` vanish completely from future self-attention keys and values — **zero KV bloat** and **zero attention pollution**.
 2. **Short Causal Convolution State (`conv_state`):** Hard-restored to `t0` (`conv_mode = "hard"`) so local 4-token n-gram syntax remains 100% consistent with the prefix at `t0`.
-3. **Recurrent GDN State (`recurrent_state`):** For each recurrent layer $\ell$ and head $h$, Pantheon computes a **norm-preserved blend** between the pre-detour state $S_{t_0}$ and the post-realization state $S_{t_2}$:
+3. **Recurrent GDN State (`recurrent_state`):** For each recurrent layer $`\ell`$ and head $`h`$, Pantheon computes a **norm-preserved blend** between the pre-detour state $`S_{t_0}`$ and the post-realization state $`S_{t_2}`$:
 
-$$\tilde{S}_{\ell, h} = (1 - \alpha_{\ell, h})\, S^{(t_0)}_{\ell, h} + \alpha_{\ell, h}\, S^{(t_2)}_{\ell, h}, \qquad S^{\text{new}}_{\ell, h} = \tilde{S}_{\ell, h} \cdot \frac{\|S^{(t_0)}_{\ell, h}\|_F}{\|\tilde{S}_{\ell, h}\|_F + \epsilon}$$
+   ```math
+   \tilde{S}_{\ell, h} = (1 - \alpha_{\ell, h})\, S^{(t_0)}_{\ell, h} + \alpha_{\ell, h}\, S^{(t_2)}_{\ell, h}, \qquad S^{\text{new}}_{\ell, h} = \tilde{S}_{\ell, h} \cdot \frac{\|S^{(t_0)}_{\ell, h}\|_F}{\|\tilde{S}_{\ell, h}\|_F + \epsilon}
+   ```
 
 - On **pure-KV transformers** (`gdn_dim == 0`), Pantheon gracefully performs a clean KV truncation (`kind = "hard"`).
 - On **hybrid KV+GDN models** (`Qwen3.5`), the GDN fast-weight memory carries the *negative lesson* ("don't repeat that dead end") across the rewind without keeping a single token of the dead end in the KV cache — preventing both the **amnesia** of naive truncation and the **context poisoning** of append-only thinking.
