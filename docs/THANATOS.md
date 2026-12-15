@@ -20,12 +20,14 @@ Thanatos fills that exact gap in four simple steps:
 
 1. **Watch the tail for collapse.** Every 4 tokens inside `<think>`, Thanatos runs a fast (`< 5 µs`) pure token-ID check over the recent tail for exact periodic cycles, heavily repeated `k`-token phrases, or collapsing vocabulary diversity.
 2. **Rewind cleanly without stacking banners.** When a loop triggers, Thanatos truncates the generated tokens and KV cache back to the *first* occurrence of the loop — and if the model loops again within 512 tokens of a previous escape, it rewinds all the way back *before* the previous Thanatos banner so failed nudges never pile up in context.
-3. **Nudge, heat, and hold `<think>` open briefly.** Thanatos injects one of three escalating reasoning-focused phrases (stored right inside the Pantheon GGUF sidecar), raises sampling temperature briefly (`0.8` for `100` tokens) to escape deterministic attractors, and suppresses `</think>` + Delphi for `48` tokens so smaller models actually re-derive instead of bailing out on the very next token.
+3. **Nudge, heat, and hold `<think>` open briefly.** Thanatos injects one of three escalating reasoning-focused phrases (stored right inside the Pantheon GGUF sidecar), raises sampling temperature briefly (e.g., `0.8` for `100` tokens as the default — a model-dependent lever that behaves differently across model sizes like `0.8B` vs `9B` and should be validated on a small torture pilot before committing for any new backbone) to escape deterministic attractors, and suppresses `</think>` + Delphi for `48` tokens so smaller models actually re-derive instead of bailing out on the very next token.
 4. **Hard exit + answer-side kill-switch.** After `3` failed escapes, the 4th strike cleanly closes `</think>` so the model writes a final answer instead of burning to `max_tokens`. Outside `<think>`, the same detector acts as a kill-switch on final-answer loops, truncating the repeating tail and stopping immediately.
 
 ---
 
 ## Technical Details
+
+> **Naming note (`thanatos` vs. `doom_*`):** Public CLI flags (`--thanatos*`) and GGUF metadata keys (`pantheon.thanatos.*`) use the **Thanatos** name. Under the hood in `llama.cpp`, internal struct fields, JSONL telemetry (`doom_escapes`, `n_doom_escapes`, `last_doom_pre_gen_idx`), and backwards-compatible CLI aliases (`--doom-*`) still carry the earlier `doom_` prefix — both refer to the same Thanatos state.
 
 ### 1. Three-Stage Tail Detector (`detect_tail_doomloop`)
 
@@ -51,29 +53,31 @@ u = \frac{|\text{unique } k\text{-mers in tail window}|}{\text{total } k\text{-m
 
 | Parameter | Default (`v3`) | `llama-pantheon-eval` CLI Flag | Purpose |
 | :--- | :---: | :--- | :--- |
-| `kmer_len` | `16` | `--thanatos-kmer-len` | Token length of repeated n-gram |
+| `kmer_len` | `16` | `--thanatos-kmer` | Token length of repeated n-gram |
 | `window` | `4096` | `--thanatos-window` | Trailing lookback window for repeat counts |
-| `min_kmer_repeats` | `12` | `--thanatos-repeats` | Repeat threshold before triggering `kmer_repeat` |
+| `min_kmer_repeats` | `12` | `--thanatos-kmer-repeats` | Repeat threshold before triggering `kmer_repeat` |
 | `min_span` | `48` | `--thanatos-min-span` | Minimum span in tokens between first and last repeat |
 | `sat_ratio` | `0.30` | `--thanatos-sat-ratio` | Trailing `256`/`512`-tok unique-k-mer saturation floor |
 | `max_escapes` | `3` | `--thanatos-max-escapes` | Escapes before 4th strike closes `</think>` |
-| `escape_temp` | `0.8` | `--thanatos-temp` | High-temperature burst to escape greedy attractors |
-| `escape_temp_tokens` | `100` | `--thanatos-temp-tokens` | Duration of high-temperature burst |
+| `escape_temp` | `0.8` | `--thanatos-temp` | High-temperature burst to escape greedy attractors (model-dependent; pilot before locking in) |
+| `escape_temp_tokens` | `100` | `--thanatos-temp-tokens` | Duration of high-temperature burst (model-dependent; pilot before locking in) |
 | `min_think_after_escape` | `48` | `--thanatos-min-think-after-escape` | Masks `</think>` logit to `-1e30` and pauses Delphi after escape |
 | `rollback_step` | `0` | `--thanatos-rollback-step` | Optional extra checkpoints to step back per strike |
 
 **Critical runtime invariants:**
-- **Budget isolation:** `n_doom_escapes` is kept strictly separate from Pantheon's `n_rewinds` counter so Thanatos escapes never leak into `--rw-temp-mode step` ladders or Pantheon rewind limits.
+- **Budget isolation:** The Thanatos escape counter (`n_doom_escapes` in C++ / `doom_escapes` in JSONL output) is kept strictly separate from Pantheon's `n_rewinds` counter so Thanatos escapes never leak into `--rw-temp-mode step` ladders or Pantheon rewind limits.
 - **Checkpoint protection:** The pre-escape checkpoint (`last_doom_pre_gen_idx`) is pinned against boundary-stack eviction so consecutive strikes can roll back cleanly without stacking multiple escape banners.
 - **Answer-side kill-switch (`!in_think`):** Runs `detect_tail_doomloop` on tokens emitted after `</think>`, truncates the repeating tail, sets `stopped_by_thanatos_answer=true`, and terminates cleanly.
 
-### 3. Default Baked Phrases & Bidirectional GGUF Compatibility
+### 3. Escalating Phrases (`pantheon.thanatos.phrases`) & Bidirectional GGUF Compatibility
 
-`pantheon/export_gguf.py` embeds the escalating phrase bank as a GGUF v3 string array under `pantheon.thanatos.phrases`:
+`pantheon/export_gguf.py` embeds the escalating phrase bank per sidecar as a GGUF v3 string array under `pantheon.thanatos.phrases`. The built-in 3-stage defaults are:
 
 1. `"\nWait — I'm going in circles. Let me drop this line of thought and approach the problem from a fresh angle:\n"`
 2. `"\nHold on, that angle looped too. Let me discard that attempt, re-read the problem carefully, and try a different method:\n"`
 3. `"\nLet me step back one last time, keep only what I have actually verified, and carefully finish the derivation:\n"`
+
+**Why phrase wording is a key per-model tuning lever:** Although our `Qwen3.5-0.8B` and `Qwen3.5-9B` sidecars currently share this 3-stage reasoning-focused default bank, we arrived at it specifically because smaller models (`0.8B`) responded very differently from `9B` to earlier phrasing. Earlier 2nd/3rd phrases that mentioned wrapping up or stopping caused `0.8B` to take the cue literally and panic-close `</think>` on token #1 after the escape, whereas `9B` kept deriving. Switching to explicitly re-derivation-focused wording (paired with `--thanatos-min-think-after-escape 48`) fixed `0.8B` without hurting `9B`. Because each model family and size interprets steering text differently, treat `pantheon.thanatos.phrases` as a tunable per-model hyperparameter — test candidate phrasings via `--thanatos-phrase-1/2/3` on your pilot set before baking the winning bank into the GGUF.
 
 Compatibility is bidirectional:
 - Older pre-Thanatos `llama.cpp` binaries safely ignore the extra `pantheon.thanatos.phrases` GGUF metadata key.
@@ -113,7 +117,8 @@ python -m pantheon.thanatos calibrate \
 Before running a full benchmark audit, pull ~24 unclosed cap-hitting traces across math and code and run them live with `--thanatos`:
 - Check that smaller models do not immediately emit `</think>` on token #1 after an escape (tune `--thanatos-min-think-after-escape`, default `48`).
 - Check that post-`</think>` code/prose answers do not loop (verify the answer-side kill-switch catches them cleanly).
-- Check whether `escape_temp` (`0.8`) is high enough to break greedy cycles without causing gibberish.
+- Check whether `escape_temp` (`--thanatos-temp`) and burst length (`--thanatos-temp-tokens`) are right for your model size and family: heat tolerance varies sharply across sizes (e.g., `0.8B` vs `9B`) and architectures, so test a small grid (e.g., `temp ∈ {0.4, 0.6, 0.8}`, `tokens ∈ {48, 100}`) to verify it breaks greedy cycles without causing gibberish.
+- Check how your model reacts to the steering phrases via `--thanatos-phrase-1/2/3` before baking them into the GGUF.
 
 ### Step 4: Bake Phrases into the GGUF Sidecar & Run with CLI Overrides
 
@@ -142,7 +147,7 @@ llama-pantheon-eval \
   -m YourModel-BF16.gguf -ngl 99 -c 32768 -fa on -ctk f16 -ctv f16 \
   --pantheon model-pantheon-thanatos.gguf --pantheon-effort medium \
   --thanatos \
-  --thanatos-kmer-len 16 --thanatos-window 4096 --thanatos-repeats 12 --thanatos-sat-ratio 0.30 \
+  --thanatos-kmer 16 --thanatos-window 4096 --thanatos-kmer-repeats 12 --thanatos-sat-ratio 0.30 \
   --thanatos-max-escapes 3 --thanatos-temp 0.8 --thanatos-temp-tokens 100 \
   --thanatos-min-think-after-escape 48 \
   --prompts prompts.jsonl --out results.jsonl
