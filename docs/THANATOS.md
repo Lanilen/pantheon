@@ -27,7 +27,7 @@ Thanatos fills that exact gap in four simple steps:
 
 ## Technical Details
 
-> **Naming note (`thanatos` vs. `doom_*`):** Public CLI flags (`--thanatos*`) and GGUF metadata keys (`pantheon.thanatos.*`) use the **Thanatos** name. Under the hood in `llama.cpp`, internal struct fields, JSONL telemetry (`doom_escapes`, `n_doom_escapes`, `last_doom_pre_gen_idx`), and backwards-compatible CLI aliases (`--doom-*`) still carry the earlier `doom_` prefix — both refer to the same Thanatos state.
+> **Naming note (`thanatos` vs. `doom_*`):** Public CLI flags (`--thanatos*`) and GGUF metadata keys (`pantheon.thanatos.*`) use the **Thanatos** name. Under the hood in `llama.cpp`, internal struct fields, JSONL telemetry (`doom_escapes`, `n_doom_escapes`, `last_doom_pre_gen_idx`), and backwards-compatible CLI aliases (`--doom-*`) still carry the earlier `doom_` prefix — kept because *"doom loops"* is the commonly used term for this exact repetition-collapse phenomenon. Both refer to the same Thanatos state.
 
 ### 1. Three-Stage Tail Detector (`detect_tail_doomloop`)
 
