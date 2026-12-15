@@ -48,6 +48,10 @@ See [`datasets/README.md`](../datasets/README.md) for the exact upstream dataset
 4. **`Delphi` Oracle (`epochs = 18`):** Trained independently on convergence windows + unclosed negatives, then calibrated against empirical domain think-length quantiles (`low`, `medium`, `high`).
 5. **Auto-Calibration & Round-Trip Verification:** Grid-searches `(top_k, residual_scale)` on held-out validation traces (optimizing event recall @ `5%` FPR and mean lead time), saves the bundle (`safetensors` + JSON), and verifies exact reload parity.
 
+### Step D (Optional, Add Last): Calibrating & Baking Thanatos (`pantheon/thanatos.py`)
+
+Once baseline benchmarks for the trained Pantheon + Delphi bundle are complete, check whether the model exhibits unclosed tail doomloops. If so, sweep `(kmer_len, window, min_kmer_repeats, sat_ratio)` offline against your baseline traces using the target model's tokenizer (`python -m pantheon.thanatos calibrate --traces ... --tokenizer ...`) to keep closed-trace triggers below `2–3%` while maximizing unclosed capture, then bake the 3 escalating escape phrases into the GGUF sidecar via `python -m pantheon.export_gguf` (customizable with `--thanatos-phrase`). See [`docs/THANATOS.md`](THANATOS.md) for the complete calibration playbook and `llama-pantheon-eval` flags.
+
 #### Reference Validation Metrics (`Qwen3.5-0.8B` Pantheon v2 Bundle)
 - **Router Top-1 Domain Accuracy (12-way):** `80.8%` (`215` train / `73` val traces)
 - **`strict_pre` MoE (`top_k=2, α=0.50`):** `98/104` event recall @ `5%` FPR, **`5.9` tokens mean lead time**, depth accuracy `75.7%`

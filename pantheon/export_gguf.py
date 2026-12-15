@@ -21,6 +21,7 @@ import torch
 
 from pantheon.engine import PantheonKit
 from pantheon.model import Expert, PantheonMoE
+from pantheon.thanatos import DEFAULT_THANATOS_PHRASES
 
 GGUF_MAGIC = b"GGUF"
 GGUF_VERSION = 3
@@ -178,6 +179,7 @@ def export_pantheon_gguf(
     anchor_layer: int = 7,
     monitor_layer: int = 15,
     base_name: str = "Qwen3.5-0.8B",
+    thanatos_phrases: list[str] | tuple[str, ...] | None = None,
 ) -> dict:
     """Pack a `PantheonKit` directory into a single GGUF v3 sidecar file."""
     kit = PantheonKit.load(bundle_dir, device="cpu")
@@ -204,6 +206,10 @@ def export_pantheon_gguf(
     # Default per-domain rewind limits (artemis/hephaestus Delphi-only by default)
     code_domains = {"artemis", "hephaestus"}
     w.add_i32_array("pantheon.domain_max_rewinds", [0 if n in code_domains else 8 for n in pre.expert_names])
+
+    # Baked-in Thanatos doomloop escape phrases (escalating 1..N; overridable via CLI)
+    phrases = list(thanatos_phrases) if thanatos_phrases else list(DEFAULT_THANATOS_PHRASES)
+    w.add_str_array("pantheon.thanatos.phrases", phrases)
 
     _add_moe_tensors(w, "strict_pre", pre)
 
@@ -239,6 +245,7 @@ def export_pantheon_gguf(
         "has_trained_depth": kit.has_trained_depth,
         "has_delphi": kit.done_model is not None,
         "has_gdn_gates": kit.gdn_gates is not None,
+        "thanatos_phrases": phrases,
     }
 
 
@@ -249,9 +256,20 @@ def main() -> None:
     ap.add_argument("--anchor-layer", type=int, default=7)
     ap.add_argument("--monitor-layer", type=int, default=15)
     ap.add_argument("--base-name", default="Qwen3.5-0.8B")
+    ap.add_argument(
+        "--thanatos-phrase",
+        action="append",
+        default=None,
+        help="Repeatable custom Thanatos escape phrase (defaults to built-in 3-stage escalating phrases)",
+    )
     a = ap.parse_args()
     info = export_pantheon_gguf(
-        a.bundle, a.out, anchor_layer=a.anchor_layer, monitor_layer=a.monitor_layer, base_name=a.base_name
+        a.bundle,
+        a.out,
+        anchor_layer=a.anchor_layer,
+        monitor_layer=a.monitor_layer,
+        base_name=a.base_name,
+        thanatos_phrases=a.thanatos_phrase,
     )
     print(json.dumps(info, indent=2))
 

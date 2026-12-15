@@ -11,6 +11,17 @@ from pantheon.domains import (
 from pantheon.engine import EFFORT_PRESETS, EffortPreset, LexicalSupervisor, PantheonKit, Supervisor, generate
 from pantheon.gdn_gates import GDNHeadGates
 from pantheon.model import Expert, ExpertConfig, PantheonMoE, PantheonSupervisor
+from pantheon.thanatos import (
+    DEFAULT_THANATOS_PHRASES,
+    CalibrationPoint,
+    DoomloopMatch,
+    ThanatosConfig,
+    TraceScanResult,
+    detect_tail_doomloop,
+    recommend_calibration,
+    scan_trace_tokens,
+    sweep_thanatos_thresholds,
+)
 from pantheon.types import (
     CarryOverSpec,
     GenerationConfig,
@@ -55,4 +66,14 @@ __all__ = [
     "GenerationConfig",
     "GenerationResult",
     "pack_scalars",
+    # Thanatos tail doomloop catcher & calibration
+    "DEFAULT_THANATOS_PHRASES",
+    "ThanatosConfig",
+    "DoomloopMatch",
+    "TraceScanResult",
+    "CalibrationPoint",
+    "detect_tail_doomloop",
+    "scan_trace_tokens",
+    "sweep_thanatos_thresholds",
+    "recommend_calibration",
 ]

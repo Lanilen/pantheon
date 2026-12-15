@@ -111,6 +111,7 @@ See [`docs/EXPERIMENT_LOGLINE.md`](docs/EXPERIMENT_LOGLINE.md) for the full chro
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | `Olympus` + 12-expert `Dodekatheon` MoE, `Delphi`, `GDNHeadGates`, feature layouts, parameter budgets, GGUF v3 binary spec, backend protocol. |
 | [`docs/REWIND_AND_CARRYOVER.md`](docs/REWIND_AND_CARRYOVER.md) | 2-stage crystallization `[t0, t1, t2]`, structural `BoundaryStack` + `CodeBlockTracker`, `--code-splice-only`, norm-preserved GDN surgery, `step2 + 1.5×` temperature cooloff. |
 | [`docs/TRAINING_AND_ADAPTATION.md`](docs/TRAINING_AND_ADAPTATION.md) | Adaptive-cap harvesting, unified training, `~2–3.5%` checkpoint recalibration, GGUF export, native `llama.cpp` Vulkan BF16 runtime & throughput. |
+| [`docs/THANATOS.md`](docs/THANATOS.md) | Thanatos inference-time tail k-mer doomloop catcher — detector math, escalating escape & rollback, tokenizer calibration sweep, GGUF baking & CLI overrides. |
 | [`docs/EXPERIMENT_LOGLINE.md`](docs/EXPERIMENT_LOGLINE.md) | Full prototype-to-final empirical logline — **all positives AND all 10 clean negatives (`N1–N10`) with exact methodology & numbers**. |
 | [`datasets/README.md`](datasets/README.md) | 3-way isolation & 13-gram decontamination protocol + upstream license table. |
 | [`datasets/qwen35-0.8b.md`](datasets/qwen35-0.8b.md) ([`.yaml`](datasets/qwen35-0.8b.yaml)) | Exact upstream datasets, shards, quotas, and routing for `Qwen/Qwen3.5-0.8B`. |
@@ -143,16 +144,17 @@ print(f"rewinds={len(res.rewinds)}, kv={res.final_kv_len}, closed_by_sup={res.cl
 ### Native `llama.cpp` Sidecar CLI (Exported GGUF v3)
 
 ```bash
-# Export a trained bundle to a single zero-dependency GGUF v3 sidecar:
+# Export a trained bundle to a single zero-dependency GGUF v3 sidecar (bakes default Thanatos phrases):
 python -m pantheon.export_gguf --bundle ./pantheon_bundle --out qwen35-0.8b-pantheon-v2.gguf
 
-# Run with untouched stock Qwen3.5-0.8B GGUF (optional companion --loop-adapter):
+# Run with untouched stock Qwen3.5-0.8B GGUF (optional companion --loop-adapter & --thanatos):
 llama-pantheon-eval \
   -m Qwen3.5-0.8B-BF16.gguf -ngl 99 -c 20480 -fa on -ctk f16 -ctv f16 \
   --pantheon qwen35-0.8b-pantheon-v2.gguf --pantheon-effort medium \
   --rw-temp-mode step --rw-temp-val 0.4 --rw-temp-step-offset 1 \
   --rw-temp-cooloff-mult 1.5 --rw-temp-cool-after-think \
   --code-splice-only --code-strict-guard --code-max-rewinds 4 --code-rewind-alpha 1.0 \
+  --thanatos \
   --prompts prompts.jsonl --out results.jsonl
 ```
 
@@ -172,10 +174,11 @@ pantheon/
 │   ├── cache.py              # Pure-KV and hybrid KV+GDN snapshot, rewind & norm-preserved surgery
 │   ├── gdn_gates.py          # Per-head GDN carryover gates (GDNHeadGates)
 │   ├── engine.py             # Model-agnostic closed-loop generate() engine & PantheonKit
-│   ├── export_gguf.py        # Zero-dependency GGUF v3 sidecar exporter (<= 2.53e-07 parity)
+│   ├── thanatos.py           # Thanatos tail k-mer doomloop detector & offline calibration CLI
+│   ├── export_gguf.py        # Zero-dependency GGUF v3 sidecar exporter (<= 2.53e-07 parity, bakes Thanatos phrases)
 │   ├── backends/             # ModelBackend protocol, HFBackend, lazy LooperBackend
 │   └── training/             # harvest.py, train.py, adapt.py, metrics.py
-├── docs/                     # Architecture, Rewind/Carryover, Training, Experiment Logline
+├── docs/                     # Architecture, Rewind/Carryover, Training, Thanatos, Experiment Logline
 ├── datasets/                 # Model-specific dataset manifests & routing specs (0.8B & 9B)
 ├── examples/                 # HF, Looper, and custom backend quickstarts
 └── tests/                    # Full unittest suite (cache, model, engine, boundaries, GGUF, training)
