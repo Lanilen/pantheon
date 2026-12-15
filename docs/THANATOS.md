@@ -33,21 +33,29 @@ Thanatos fills that exact gap in four simple steps:
 
 Implemented identically in C++ (`llama_pantheon::detect_tail_doomloop`) and Python ([`pantheon/thanatos.py`](../pantheon/thanatos.py)). Given generated token IDs `gen_ids[0..n)` and a minimum floor index `floor_idx`:
 
-1. **Exact periodic tail cycle (`reason="periodic"`):** Scans candidate periods
+#### Stage 1 — Exact periodic tail cycle (`reason="periodic"`)
+
+Scans candidate periods from the tail backwards:
 
 ```math
 p \in \left[4,\ \min\!\left(512,\ \lfloor \text{avail}/3 \rfloor\right)\right]
 ```
 
-   from the tail backwards. Triggers if at least `3` contiguous exact copies exist and `copies * p >= max(min_span, 2 * k)`.
-2. **Trailing-window `k`-mer repeat (`reason="kmer_repeat"`):** Hashes all `k`-mers inside the trailing `window` tokens (`default: k=16, window=4096`). Triggers if any exact `k`-mer occurs `>= min_kmer_repeats` times (`default: 12`), spans `>= max(min_span, 2 * k)` tokens, and its latest occurrence ends within `tail_proximity = clamp(window // 4, 128, 512)` tokens of the tail.
-3. **Trailing unique `k`-mer saturation (`reason="kmer_saturation"`):** Checks trailing `256`-token and `512`-token windows for drifting or mutating loops where no single exact `k`-mer crosses `min_kmer_repeats`, computing:
+Triggers if at least `3` contiguous exact copies exist and `copies * p >= max(min_span, 2 * k)`.
+
+#### Stage 2 — Trailing-window `k`-mer repeat (`reason="kmer_repeat"`)
+
+Hashes all `k`-mers inside the trailing `window` tokens (`default: k=16, window=4096`). Triggers if any exact `k`-mer occurs `>= min_kmer_repeats` times (`default: 12`), spans `>= max(min_span, 2 * k)` tokens, and its latest occurrence ends within `tail_proximity = clamp(window // 4, 128, 512)` tokens of the tail.
+
+#### Stage 3 — Trailing unique `k`-mer saturation (`reason="kmer_saturation"`)
+
+Checks trailing `256`-token and `512`-token windows for drifting or mutating loops where no single exact `k`-mer crosses `min_kmer_repeats`, computing:
 
 ```math
 u = \frac{|\text{unique } k\text{-mers in tail window}|}{\text{total } k\text{-mers in tail window}}
 ```
 
-   Triggers when `u < sat_ratio` (`default: 0.30`).
+Triggers when `u < sat_ratio` (`default: 0.30`).
 
 ### 2. Calibrated Defaults & Escape Parameters
 
