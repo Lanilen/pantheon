@@ -172,6 +172,31 @@ def _add_moe_tensors(w: _GGUFWriter, prefix: str, moe: PantheonMoE) -> None:
         _add_expert_tensors(w, f"{prefix}.expert.{name}", moe.experts[name])
 
 
+DEFAULT_INFERENCE_DEFAULTS: dict[str, Any] = {
+    "effort": "medium",
+    "temp": 0.0,
+    "rw_temp_mode": "step",
+    "rw_temp_val": 0.4,
+    "rw_temp_step_offset": 1,
+    "rw_temp_cooloff_mult": 1.5,
+    "rw_temp_cool_after_think": True,
+    "code_splice_only": True,
+    "code_strict_guard": True,
+    "code_max_rewinds": 4,
+    "code_rewind_alpha": 1.0,
+    "thanatos": True,
+    "thanatos.kmer_len": 16,
+    "thanatos.window": 4096,
+    "thanatos.kmer_repeats": 12,
+    "thanatos.min_span": 48,
+    "thanatos.sat_ratio": 0.30,
+    "thanatos.max_escapes": 3,
+    "thanatos.temp": 0.8,
+    "thanatos.temp_tokens": 100,
+    "thanatos.min_think_after_escape": 48,
+}
+
+
 def export_pantheon_gguf(
     bundle_dir: str | Path,
     out_path: str | Path,
@@ -180,6 +205,7 @@ def export_pantheon_gguf(
     monitor_layer: int = 15,
     base_name: str = "Qwen3.5-0.8B",
     thanatos_phrases: list[str] | tuple[str, ...] | None = None,
+    inference_defaults: dict[str, Any] | None = None,
 ) -> dict:
     """Pack a `PantheonKit` directory into a single GGUF v3 sidecar file."""
     kit = PantheonKit.load(bundle_dir, device="cpu")
@@ -210,6 +236,21 @@ def export_pantheon_gguf(
     # Baked-in Thanatos doomloop escape phrases (escalating 1..N; overridable via CLI)
     phrases = list(thanatos_phrases) if thanatos_phrases else list(DEFAULT_THANATOS_PHRASES)
     w.add_str_array("pantheon.thanatos.phrases", phrases)
+
+    # Optional baked-in inference defaults (`pantheon.default.*`; CLI flags always override)
+    if inference_defaults:
+        for k, v in inference_defaults.items():
+            full_key = k if k.startswith("pantheon.default.") else f"pantheon.default.{k}"
+            if isinstance(v, bool):
+                w.add_bool(full_key, v)
+            elif isinstance(v, int):
+                w.add_i32(full_key, v)
+            elif isinstance(v, float):
+                w.add_f32(full_key, v)
+            elif isinstance(v, str):
+                w.add_str(full_key, v)
+            else:
+                raise TypeError(f"Unsupported inference_default value type for {k}: {type(v)}")
 
     _add_moe_tensors(w, "strict_pre", pre)
 
@@ -262,6 +303,11 @@ def main() -> None:
         default=None,
         help="Repeatable custom Thanatos escape phrase (defaults to built-in 3-stage escalating phrases)",
     )
+    ap.add_argument(
+        "--bake-defaults",
+        action="store_true",
+        help="Bake recommended pantheon.default.* inference defaults (effort, temp=0, rw_temp step, code guards, Thanatos) into the GGUF",
+    )
     a = ap.parse_args()
     info = export_pantheon_gguf(
         a.bundle,
@@ -270,6 +316,7 @@ def main() -> None:
         monitor_layer=a.monitor_layer,
         base_name=a.base_name,
         thanatos_phrases=a.thanatos_phrase,
+        inference_defaults=DEFAULT_INFERENCE_DEFAULTS if a.bake_defaults else None,
     )
     print(json.dumps(info, indent=2))
 

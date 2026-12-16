@@ -128,6 +128,20 @@ class TestThanatosDetectorAndCalibration(unittest.TestCase):
             self.assertIn(b"pantheon.thanatos.phrases", raw_custom)
             self.assertIn(b"phrase three", raw_custom)
 
+            from pantheon.export_gguf import DEFAULT_INFERENCE_DEFAULTS
+            out_baked = Path(tmp) / "baked.gguf"
+            export_pantheon_gguf(
+                bundle,
+                out_baked,
+                base_name="TestModel",
+                inference_defaults=DEFAULT_INFERENCE_DEFAULTS,
+            )
+            raw_baked = out_baked.read_bytes()
+            self.assertIn(b"pantheon.default.effort", raw_baked)
+            self.assertIn(b"pantheon.default.rw_temp_mode", raw_baked)
+            self.assertIn(b"pantheon.default.code_splice_only", raw_baked)
+            self.assertIn(b"pantheon.default.thanatos", raw_baked)
+
 
 if __name__ == "__main__":
     unittest.main()
